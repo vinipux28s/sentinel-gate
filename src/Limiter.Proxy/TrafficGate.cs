@@ -1,0 +1,89 @@
+using Limiter.Core;
+
+namespace Limiter.Proxy;
+
+public readonly record struct Admission(RateLimitDecision Decision, CircuitPermit Permit, int RejectionStatus, bool CircuitOpen = false)
+{
+    public bool Admitted => RejectionStatus == 0;
+}
+
+public readonly record struct Telemetry(
+    long Allowed, long Dropped, long CircuitOpen, long Failed, long InternalErrors, long StreamErrors,
+    double P50, double P95, double P99, string CircuitState, int ActiveKeys);
+
+/// <summary>One policy shared by all requests to an upstream, or by one isolated demo session.</summary>
+public sealed class TrafficGate(
+    IRateLimiter limiter, ICircuitBreaker breaker, int capacity, bool failOpen, ILogger logger)
+{
+    private readonly long[] _latencies = new long[512];
+    private long _allowed, _dropped, _circuitOpen, _failed, _internalErrors, _streamErrors, _samples;
+
+    public static TrafficGate Create(ProxySettings settings, TimeProvider clock, ILogger logger) =>
+        new(new RateLimiter(settings.Rate, clock), new CircuitBreaker(settings.Circuit, clock),
+            settings.Rate.Capacity, settings.FailOpen, logger);
+
+    public Admission Enter(ClientKey key)
+    {
+        var decision = new RateLimitDecision(true, capacity, 0, 0, 0);
+        CircuitPermit permit = default;
+        try
+        {
+            decision = limiter.TryAcquire(key);
+            if (!decision.IsAllowed)
+            {
+                Interlocked.Increment(ref _dropped);
+                return new(decision, default, StatusCodes.Status429TooManyRequests);
+            }
+            if (!breaker.TryEnter(out permit))
+            {
+                Interlocked.Increment(ref _circuitOpen);
+                return new(decision, default, StatusCodes.Status503ServiceUnavailable, CircuitOpen: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            InternalFault(ex);
+            if (!failOpen) return new(decision, default, StatusCodes.Status503ServiceUnavailable);
+        }
+        Interlocked.Increment(ref _allowed);
+        return new(decision, permit, 0);
+    }
+
+    public void Complete(Admission admission, bool failed, TimeSpan ttfb)
+    {
+        if (failed) Interlocked.Increment(ref _failed);
+        long i = Interlocked.Increment(ref _samples) - 1;
+        Volatile.Write(ref _latencies[i & (_latencies.Length - 1)], ttfb.Ticks);
+        try { breaker.Complete(admission.Permit, failed, ttfb); }
+        catch (Exception ex) { InternalFault(ex); }
+    }
+
+    public void Abandon(Admission admission)
+    {
+        try { breaker.Abandon(admission.Permit); }
+        catch (Exception ex) { InternalFault(ex); }
+    }
+
+    internal void StreamError() => Interlocked.Increment(ref _streamErrors);
+
+    private void InternalFault(Exception error)
+    {
+        Interlocked.Increment(ref _internalErrors);
+        logger.LogError(error, "Internal traffic policy failure (FailOpen={FailOpen})", failOpen);
+    }
+
+    public Telemetry Snapshot()
+    {
+        int n = (int)Math.Min(_latencies.Length, Volatile.Read(ref _samples));
+        Span<long> sample = stackalloc long[n];
+        for (int i = 0; i < n; i++) sample[i] = Volatile.Read(ref _latencies[i]);
+        sample.Sort();
+        return new(Volatile.Read(ref _allowed), Volatile.Read(ref _dropped),
+            Volatile.Read(ref _circuitOpen), Volatile.Read(ref _failed), Volatile.Read(ref _internalErrors),
+            Volatile.Read(ref _streamErrors), Percentile(sample, 50), Percentile(sample, 95),
+            Percentile(sample, 99), breaker.State.ToString(), limiter is RateLimiter rate ? rate.ActiveKeys : 0);
+    }
+
+    private static double Percentile(ReadOnlySpan<long> sorted, int percentile) =>
+        sorted.IsEmpty ? 0 : sorted[(sorted.Length * percentile + 99) / 100 - 1] / (double)TimeSpan.TicksPerMillisecond;
+}
