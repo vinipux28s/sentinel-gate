@@ -4,6 +4,7 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Limiter.Core/Limiter.Core.csproj" />
+    <Project Path="src/Limiter.Demo/Limiter.Demo.csproj" />
     <Project Path="src/Limiter.Proxy/Limiter.Proxy.csproj" />
   </Folder>
   <Folder Name="/tests/">
