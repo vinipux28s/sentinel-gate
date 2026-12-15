@@ -38,3 +38,6 @@ Thumbs.db
 *.key
 appsettings.*.local.json
 docker-compose.override.yml
+
+# Local pipeline validation
+.gitlab-ci-local/

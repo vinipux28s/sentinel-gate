@@ -1,0 +1,32 @@
+stages: [verify, images]
+
+verify:
+  stage: verify
+  image: mcr.microsoft.com/dotnet/sdk:10.0
+  variables:
+    DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    DOTNET_NOLOGO: "1"
+  script:
+    - dotnet restore
+    - dotnet build --configuration Release --no-restore
+    - dotnet test --configuration Release --no-build
+
+docker-build:
+  stage: images
+  image:
+    name: moby/buildkit:rootless
+    entrypoint: [""]
+  variables:
+    BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+  parallel:
+    matrix:
+      - TARGET: [proxy, demo]
+  script:
+    - |
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context=. \
+        --local dockerfile=. \
+        --opt target="$TARGET" \
+        --output type=oci,dest=/tmp/sentinel-"$TARGET".tar
+    - test -s "/tmp/sentinel-$TARGET.tar"
