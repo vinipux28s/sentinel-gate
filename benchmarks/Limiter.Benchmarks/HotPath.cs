@@ -10,7 +10,8 @@ public class HotPath
 {
     internal static readonly RateLimitOptions Fast = new()
     {
-        Limit = 65_535, Period = TimeSpan.FromMilliseconds(1)
+        Limit = 65_535,
+        Period = TimeSpan.FromMilliseconds(1)
     };
 
     private readonly ClientKey _key = ClientKey.FromIPv4(0xc0000201);
@@ -42,8 +43,11 @@ public class HotPath
         // timer jitter while keeping the same nominal rate as the three keyed limiters.
         _builtIn = new(new()
         {
-            AutoReplenishment = !Denied, ReplenishmentPeriod = policy.Period,
-            TokensPerPeriod = _limit, TokenLimit = Denied ? 1 : 5_000_000, QueueLimit = 0
+            AutoReplenishment = !Denied,
+            ReplenishmentPeriod = policy.Period,
+            TokensPerPeriod = _limit,
+            TokenLimit = Denied ? 1 : 5_000_000,
+            QueueLimit = 0
         });
         _gcra.TryAcquire(_key);
         _bucket.TryAcquire(_key);

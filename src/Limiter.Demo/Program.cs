@@ -77,7 +77,10 @@ public static class DemoHost
             if (opening)
                 ctx.Response.Cookies.Append(Cookie, id.ToString("N"), new CookieOptions
                 {
-                    HttpOnly = true, SameSite = SameSiteMode.Strict, IsEssential = true, Path = "/api",
+                    HttpOnly = true,
+                    SameSite = SameSiteMode.Strict,
+                    IsEssential = true,
+                    Path = "/api",
                     Secure = ctx.Request.IsHttps || ctx.Request.Headers["X-Forwarded-Proto"] == "https"
                 });
             ctx.Items[typeof(Sandbox)] = session;
@@ -86,7 +89,8 @@ public static class DemoHost
 
         api.MapPost("/session", (HttpContext ctx) => Results.Json(new
         {
-            config = Session(ctx).Config, snapshot = Session(ctx).Snapshot()
+            config = Session(ctx).Config,
+            snapshot = Session(ctx).Snapshot()
         }));
         api.MapPost("/config", (HttpContext ctx, DemoConfig config) =>
         {

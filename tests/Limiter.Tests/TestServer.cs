@@ -15,7 +15,8 @@ internal sealed class TestServer(WebApplication app) : IAsyncDisposable
     {
         AllowAutoRedirect = false,
         UseProxy = false
-    }) { BaseAddress = new Uri(Url), Timeout = TimeSpan.FromSeconds(10) };
+    })
+    { BaseAddress = new Uri(Url), Timeout = TimeSpan.FromSeconds(10) };
 
     internal static async Task<TestServer> Upstream(RequestDelegate handler)
     {

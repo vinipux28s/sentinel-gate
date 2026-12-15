@@ -6,7 +6,9 @@ public sealed class CircuitBreakerTests
 {
     private static readonly CircuitOptions Policy = new()
     {
-        WindowSize = 4, MinimumCalls = 4, SlowThreshold = TimeSpan.FromMilliseconds(100),
+        WindowSize = 4,
+        MinimumCalls = 4,
+        SlowThreshold = TimeSpan.FromMilliseconds(100),
         OpenDuration = TimeSpan.FromSeconds(1)
     };
 

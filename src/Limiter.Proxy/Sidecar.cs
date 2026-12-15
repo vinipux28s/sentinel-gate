@@ -31,7 +31,8 @@ public sealed class Sidecar : IDisposable
             ConnectTimeout = settings.ConnectTimeout,
             PooledConnectionLifetime = settings.ConnectionLifetime,
             MaxConnectionsPerServer = settings.MaxConnections
-        }) { Timeout = Timeout.InfiniteTimeSpan };
+        })
+        { Timeout = Timeout.InfiniteTimeSpan };
     }
 
     public async Task ForwardAsync(HttpContext context, TrafficGate gate)

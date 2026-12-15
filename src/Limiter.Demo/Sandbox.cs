@@ -26,13 +26,20 @@ public sealed record DemoConfig
         FailOpen = false,
         Rate = new()
         {
-            Algorithm = Algorithm, Limit = Rate, Burst = Burst, ShardCount = 4, MaxKeysPerShard = 16,
+            Algorithm = Algorithm,
+            Limit = Rate,
+            Burst = Burst,
+            ShardCount = 4,
+            MaxKeysPerShard = 16,
             IdleTimeout = TimeSpan.FromSeconds(30)
         },
         Circuit = new()
         {
-            ErrorPercent = ErrorPercent, SlowPercent = SlowPercent, MinimumCalls = MinimumCalls,
-            SlowThreshold = TimeSpan.FromMilliseconds(SlowMs), OpenDuration = TimeSpan.FromSeconds(OpenSeconds)
+            ErrorPercent = ErrorPercent,
+            SlowPercent = SlowPercent,
+            MinimumCalls = MinimumCalls,
+            SlowThreshold = TimeSpan.FromMilliseconds(SlowMs),
+            OpenDuration = TimeSpan.FromSeconds(OpenSeconds)
         }
     }, clock, logger);
 }

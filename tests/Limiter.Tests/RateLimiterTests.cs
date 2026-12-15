@@ -77,7 +77,10 @@ public sealed class RateLimiterTests
         var clock = new ManualClock();
         var limiter = new RateLimiter(Small with
         {
-            Algorithm = algorithm, Limit = 1, MaxKeysPerShard = 2, IdleTimeout = TimeSpan.FromMilliseconds(50)
+            Algorithm = algorithm,
+            Limit = 1,
+            MaxKeysPerShard = 2,
+            IdleTimeout = TimeSpan.FromMilliseconds(50)
         }, clock);
         ClientKey other = ClientKey.FromIPv4(2);
         Assert.True(limiter.TryAcquire(Key).IsAllowed);
