@@ -67,28 +67,28 @@ public sealed class RateLimiter : IRateLimiter
     {
         uint hash = (uint)key.GetHashCode();
         KeyShard shard = _shards[hash & (uint)(_shards.Length - 1)];
-        ref KeySlot slot = ref shard.Pin(key, hash >> _shardBits, this);
-        try
+        return shard.Acquire(key, hash >> _shardBits, this);
+    }
+
+    internal RateLimitDecision Decide(ref KeySlot slot, long old, long now)
+    {
+        while (true)
         {
-            while (true)
+            long next;
+            var decision = _algorithm switch
             {
-                // Sample after reading the state so a preempted caller cannot rewind a newer update.
-                long old = Volatile.Read(ref slot.State);
-                long now = _clock.Ticks;
-                long next;
-                var decision = _algorithm switch
-                {
-                    RateAlgorithm.Gcra => Gcra(old, now, out next),
-                    RateAlgorithm.TokenBucket => TokenBucket(old, now, out next),
-                    _ => SlidingWindow(old, now, out next)
-                };
-                if (!decision.IsAllowed || Interlocked.CompareExchange(ref slot.State, next, old) == old)
-                    return decision;
+                RateAlgorithm.Gcra => Gcra(old, now, out next),
+                RateAlgorithm.TokenBucket => TokenBucket(old, now, out next),
+                _ => SlidingWindow(old, now, out next)
+            };
+            if (!decision.IsAllowed || Interlocked.CompareExchange(ref slot.State, next, old) == old)
+            {
+                slot.Touch(now);
+                return decision;
             }
-        }
-        finally
-        {
-            Interlocked.Decrement(ref slot.Pins);
+
+            old = Volatile.Read(ref slot.State);
+            now = _clock.Ticks;
         }
     }
 

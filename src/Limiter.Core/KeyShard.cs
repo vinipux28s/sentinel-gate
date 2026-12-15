@@ -77,9 +77,8 @@ internal sealed class KeyShard
         return active;
     }
 
-    internal ref KeySlot Pin(ClientKey key, uint hash, RateLimiter owner)
+    internal RateLimitDecision Acquire(ClientKey key, uint hash, RateLimiter owner)
     {
-        long now = owner.Now;
         int bucket = (int)(hash & (uint)(_heads.Length - 1));
         int index = Volatile.Read(ref _heads[bucket]);
         // A concurrent unlink/relink can change the chain mid-walk. Bound traversal
@@ -89,20 +88,26 @@ internal sealed class KeyShard
             ref KeySlot slot = ref _slots[index];
             if (slot.TryPin())
             {
-                if (slot.Key == key)
+                try
                 {
-                    if (now - Volatile.Read(ref slot.LastSeen) < _ttl)
+                    if (slot.Key == key)
                     {
-                        slot.Touch(now);
-                        return ref slot;
+                        // Only sample the clock once on a hit. Read the state first so
+                        // this timestamp can never predate the observed refill anchor.
+                        long state = Volatile.Read(ref slot.State);
+                        long now = owner.Now;
+                        if (now - Volatile.Read(ref slot.LastSeen) < _ttl)
+                            return owner.Decide(ref slot, state, now);
                     }
                 }
-                Interlocked.Decrement(ref slot.Pins);
+                finally { Interlocked.Decrement(ref slot.Pins); }
             }
             index = Volatile.Read(ref slot.Next);
         }
 
-        return ref _slots[InsertOrPin(key, bucket, owner)];
+        ref KeySlot inserted = ref _slots[InsertOrPin(key, bucket, owner)];
+        try { return owner.Decide(ref inserted, Volatile.Read(ref inserted.State), owner.Now); }
+        finally { Interlocked.Decrement(ref inserted.Pins); }
     }
 
     private int InsertOrPin(ClientKey key, int bucket, RateLimiter owner)
