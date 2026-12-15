@@ -9,6 +9,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <ProjectReference Include="../../src/Limiter.Core/Limiter.Core.csproj" />
     <ProjectReference Include="../../src/Limiter.Proxy/Limiter.Proxy.csproj" />
+    <ProjectReference Include="../../src/Limiter.Demo/Limiter.Demo.csproj" />
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>
