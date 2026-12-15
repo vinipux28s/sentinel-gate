@@ -60,7 +60,8 @@ public sealed class ProbeUpstream(ILogger<Sidecar> logger) : IHostedService, IAs
 
     public async ValueTask DisposeAsync()
     {
-        _proxy?.Dispose();
-        if (_upstream != null) await _upstream.DisposeAsync();
+        Interlocked.Exchange(ref _proxy, null)?.Dispose();
+        if (Interlocked.Exchange(ref _upstream, null) is { } upstream)
+            await upstream.DisposeAsync();
     }
 }

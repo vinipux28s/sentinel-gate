@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Limiter.Proxy;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Limiter.Demo;
 
@@ -32,7 +33,7 @@ public static class DemoHost
             server.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(10);
             server.Limits.KeepAliveTimeout = TimeSpan.FromSeconds(30);
         });
-        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<SessionPool>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SessionPool>());
         builder.Services.AddSingleton<ProbeUpstream>();
@@ -160,14 +161,28 @@ public static class DemoHost
     // Local Compose targets for the standalone proxy. The sandbox never sends traffic here.
     private static void MapSamples(WebApplication app)
     {
-        app.MapPost("/api/forms", () => Results.Json(new { accepted = true, persisted = false }));
-        app.MapMethods("/api/chat", ["GET", "POST"], async (HttpContext ctx) =>
+        var clock = app.Services.GetRequiredService<TimeProvider>();
+        long origin = clock.GetTimestamp();
+        var budget = new RequestBudget(20);
+        var samples = app.MapGroup("/api");
+        samples.AddEndpointFilter((context, next) =>
+        {
+            lock (budget)
+            {
+                if (!budget.TrySpend(clock.GetElapsedTime(origin).Ticks))
+                    return ValueTask.FromResult<object?>(Busy(context.HttpContext, 1));
+            }
+            return next(context);
+        });
+        samples.MapPost("/forms", () => Results.Json(new { accepted = true, persisted = false }));
+        samples.MapMethods("/chat", ["GET", "POST"], async (HttpContext ctx) =>
         {
             ctx.Response.ContentType = "text/event-stream";
             await ctx.Response.WriteAsync("data: first\n\n", ctx.RequestAborted);
             await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
             await Task.Delay(150, ctx.RequestAborted);
             await ctx.Response.WriteAsync("data: last\n\n", ctx.RequestAborted);
+            return Results.Empty;
         });
     }
 }

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Limiter.Demo;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Limiter.Tests;
@@ -162,6 +163,57 @@ public sealed class DemoTests
             return;
         }
         Assert.Fail("No traffic observed over the SSE stream.");
+    }
+
+    [Fact]
+    public async Task HttpProbeAndSampleBudgetsAreIndependentAndCannotBeResetByConfiguration()
+    {
+        var clock = new ManualClock();
+        await using var demo = await TestServer.Start(DemoHost.Build([], builder =>
+        {
+            TestServer.Configure(builder);
+            builder.Services.AddSingleton<TimeProvider>(clock);
+        }));
+        using var visitor = await Visitor(demo);
+        for (int i = 0; i < 20; i++)
+        {
+            using var sample = await visitor.PostAsync("/api/forms", null);
+            Assert.Equal(HttpStatusCode.OK, sample.StatusCode);
+            using var probe = await visitor.PostAsync("/api/probe", null);
+            Assert.False(probe.Headers.Contains("X-Demo-Cap"));
+        }
+        using var config = await visitor.PostAsJsonAsync("/api/config", new { rate = 100, burst = 100 });
+        Assert.Equal(HttpStatusCode.NoContent, config.StatusCode);
+        using var limited = await visitor.PostAsync("/api/probe", null);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.Equal("probe", Assert.Single(limited.Headers.GetValues("X-Demo-Cap")));
+        using var sampleLimit = await visitor.GetAsync("/api/chat");
+        Assert.Equal(HttpStatusCode.TooManyRequests, sampleLimit.StatusCode);
+        clock.AdvanceMs(1000);
+        using var recovered = await visitor.PostAsync("/api/probe", null);
+        Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await visitor.PostAsync("/api/forms", null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task SlowRealProbesHaveACeilingOnConcurrentUpstreamRequests()
+    {
+        await using var demo = await TestServer.Start(DemoHost.Build([], TestServer.Configure));
+        using var visitor = await Visitor(demo);
+        using var policy = await visitor.PostAsJsonAsync("/api/config", new { rate = 100, burst = 100 });
+        policy.EnsureSuccessStatusCode();
+        using var chaos = await visitor.PostAsync("/api/chaos/Slow", null);
+        chaos.EnsureSuccessStatusCode();
+        var results = await Task.WhenAll(Enumerable.Range(0, 11).Select(async _ =>
+        {
+            using var response = await visitor.PostAsync("/api/probe", null);
+            return (response.StatusCode, SafetyCap: response.Headers.Contains("X-Demo-Cap"));
+        }));
+        Assert.Equal(10, results.Count(r => r.StatusCode == HttpStatusCode.OK));
+        Assert.Single(results, r => r.StatusCode == HttpStatusCode.TooManyRequests && r.SafetyCap);
+        using var open = await visitor.PostAsync("/api/probe", null);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, open.StatusCode);
+        Assert.Equal("Open", Assert.Single(open.Headers.GetValues("X-Circuit-State")));
     }
 
     private static long Total(DemoSnapshot snapshot) =>
