@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Sentinel Gate · Live sandbox</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap bar">
+      <h1><img src="/mark.svg" alt="" width="34" height="34">Sentinel Gate</h1>
+      <span class="crumb">Live sandbox</span>
+      <nav aria-label="Sandbox">
+        <span id="connection" role="status"><i></i><span>Connecting</span></span>
+        <button id="guide" class="quiet" aria-label="Guide"><svg class="icon" aria-hidden="true"><use href="/icons.svg#book"></use></svg><span>Guide</span></button>
+        <button id="reset" class="secondary" aria-label="Reset sandbox" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#reset"></use></svg><span>Reset</span></button>
+      </nav>
+    </div>
+  </header>
+  <noscript>Enable JavaScript to send requests and view the telemetry stream.</noscript>
+  <div class="wrap" id="notice" role="alert" hidden>
+    <span></span><button class="secondary" id="reconnect">Reconnect</button>
+  </div>
+  <main class="wrap workspace">
+    <div class="rail">
+    <section class="panel probe" aria-labelledby="probe-title">
+      <div class="panel-heading">
+        <h2 id="probe-title"><svg class="icon" aria-hidden="true"><use href="/icons.svg#radio"></use></svg>HTTP probe</h2>
+        <span class="endpoint"><b>POST</b> /api/probe</span>
+      </div>
+      <form id="policy">
+        <fieldset id="policy-fields" disabled>
+          <fieldset>
+            <legend>Algorithm</legend>
+            <div class="segments">
+              <label><input type="radio" name="algorithm" value="Gcra" checked>GCRA</label>
+              <label><input type="radio" name="algorithm" value="TokenBucket">Token bucket</label>
+              <label><input type="radio" name="algorithm" value="SlidingWindow">Sliding window</label>
+            </div>
+          </fieldset>
+          <div class="fields">
+            <label>Rate limit<span class="number"><input name="rate" type="number" value="5" min="1" max="100" required>req/s</span></label>
+            <label>Burst<span class="number"><input name="burst" type="number" value="5" min="1" max="100" required>req</span></label>
+          </div>
+          <button type="button" class="circuit-settings" id="tune" aria-haspopup="dialog">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#adjust"></use></svg>Circuit breaker <span id="thresholds">50% · 800 ms</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron"></use></svg>
+          </button>
+        </fieldset>
+        <div class="actions">
+          <button class="primary" type="submit" value="1" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#send"></use></svg>Send 1 request</button>
+          <button class="secondary" type="submit" value="10" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#stack"></use></svg>Send 10 requests</button>
+        </div>
+      </form>
+      <a class="jump" href="#log-title" hidden>
+        <span></span>View log<svg class="icon" aria-hidden="true"><use href="/icons.svg#down"></use></svg>
+      </a>
+    </section>
+    <section class="panel simulation" aria-labelledby="simulation-title">
+      <div class="panel-heading">
+        <h2 id="simulation-title"><svg class="icon" aria-hidden="true"><use href="/icons.svg#traffic"></use></svg>Traffic simulator</h2>
+        <span class="timer"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clock"></use></svg><span id="timer">30s max</span></span>
+      </div>
+      <fieldset id="presets" disabled>
+        <legend>Traffic pattern</legend>
+        <div class="presets">
+          <label>
+            <input type="radio" name="preset" value="Steady" checked>
+            <svg class="wave" viewBox="0 0 80 22" aria-hidden="true"><path d="M1 12h8l3-3 5 5 4-4 4 2h7l4-3 4 4 4-3 4 2h7l3-3 5 5 4-4 4 2h8"/></svg>
+            Steady
+          </label>
+          <label>
+            <input type="radio" name="preset" value="Burst">
+            <svg class="wave" viewBox="0 0 80 22" aria-hidden="true"><path d="M1 19h8l2-15 3 12 3-11 3 14h13l2-15 3 12 3-11 3 14h13l2-15 3 12 3-11 3 14h11"/></svg>
+            Burst
+          </label>
+          <label>
+            <input type="radio" name="preset" value="Spike">
+            <svg class="wave" viewBox="0 0 80 22" aria-hidden="true"><path d="M1 18h14l4-3 4 3h7l4-5 5-12 5 17h10l4-3 4 3h17"/></svg>
+            Spike
+          </label>
+        </div>
+        <p id="preset-description">8 requests per second from one client</p>
+      </fieldset>
+      <fieldset id="chaos" disabled>
+        <legend>Upstream chaos</legend>
+        <div class="chaos-options">
+          <label><input type="radio" name="chaos" value="Healthy" checked><i></i>Healthy</label>
+          <label><input type="radio" name="chaos" value="Failures"><i></i>50% HTTP 500</label>
+          <label><input type="radio" name="chaos" value="Slow"><i></i>1.5s TTFB</label>
+        </div>
+      </fieldset>
+      <button id="run" class="primary" disabled>
+        <svg class="icon" aria-hidden="true"><use href="/icons.svg#play"></use></svg>
+        <span>Start simulation</span>
+      </button>
+    </section>
+    </div>
+    <div class="output">
+    <section class="panel telemetry" aria-labelledby="telemetry-title">
+      <div class="panel-heading">
+        <h2 id="telemetry-title"><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"></use></svg>Live telemetry</h2>
+        <div class="breaker">Circuit <strong id="circuit" role="status">Closed</strong></div>
+      </div>
+      <dl class="counters">
+        <div class="allowed"><dt><i></i>Allowed</dt><dd id="allowed">0</dd></div>
+        <div class="dropped"><dt><i></i>Rate limited</dt><dd id="dropped">0</dd></div>
+        <div class="open"><dt><i></i>Circuit open</dt><dd id="circuitOpen">0</dd></div>
+        <div class="failed"><dt><i></i>Upstream errors</dt><dd id="failed">0</dd></div>
+      </dl>
+      <div class="graph" id="graph">
+        <canvas aria-label="Requests per second during the last 30 seconds" role="img"></canvas>
+        <div class="waiting"><strong>Waiting for traffic</strong>Send a request or start a simulation.</div>
+        <div class="tooltip" hidden></div>
+      </div>
+      <div class="stats">
+        <div class="latency"><span>TTFB</span>
+          <span>p50 <b id="p50">—</b></span><span>p95 <b id="p95">—</b></span><span>p99 <b id="p99">—</b></span>
+        </div>
+        <div><svg class="icon" aria-hidden="true"><use href="/icons.svg#key"></use></svg>Active keys <b id="activeKeys">0</b></div>
+        <div><svg class="icon" aria-hidden="true"><use href="/icons.svg#heap"></use></svg>Heap <b id="heapMb">—</b></div>
+      </div>
+    </section>
+    <section class="panel log" aria-labelledby="log-title">
+      <div class="panel-heading">
+        <h2 id="log-title" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="/icons.svg#log"></use></svg>Request log <span id="log-count">0</span></h2>
+        <button class="quiet" id="clear" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#clear"></use></svg>Clear</button>
+      </div>
+      <div class="row table-head" aria-hidden="true">
+        <span>Time</span><span>Status</span><span>Latency</span><span>Remaining</span><span>Retry-After</span><span></span>
+      </div>
+      <div class="records" tabindex="0" role="region" aria-label="Probe responses, newest first">
+        <div id="empty"><svg class="icon" aria-hidden="true"><use href="/icons.svg#log"></use></svg>Real HTTP responses will appear here.</div>
+        <div id="rows"></div>
+      </div>
+    </section>
+    </div>
+  </main>
+  <footer class="wrap">
+    <span><svg class="icon" aria-hidden="true"><use href="/icons.svg#adjust"></use></svg>Policy changes reset counters on the next request or run.</span>
+    <span id="cadence">SSE · 200 ms updates</span>
+  </footer>
+
+  <dialog id="settings" aria-labelledby="settings-title">
+    <form id="breaker-form">
+      <div class="panel-heading">
+        <h2 id="settings-title"><svg class="icon" aria-hidden="true"><use href="/icons.svg#adjust"></use></svg>Circuit breaker</h2>
+        <button type="button" class="quiet close" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="/icons.svg#close"></use></svg></button>
+      </div>
+      <p>The breaker tracks the last 20 outcomes. Either threshold can open it once enough calls finish.</p>
+      <div class="fields">
+        <label>Error rate<span class="number"><input type="number" name="errorPercent" min="1" max="100" required>%</span></label>
+        <label>Slow-call rate<span class="number"><input type="number" name="slowPercent" min="1" max="100" required>%</span></label>
+        <label>Slow TTFB<span class="number"><input type="number" name="slowMs" min="50" max="3000" required>ms</span></label>
+        <label>Minimum calls<span class="number"><input type="number" name="minimumCalls" min="1" max="20" required></span></label>
+        <label>Stay open for<span class="number"><input type="number" name="openSeconds" min="1" max="15" required>sec</span></label>
+      </div>
+      <button class="primary">Save settings</button>
+    </form>
+  </dialog>
+  <dialog id="guide-dialog" aria-labelledby="guide-title">
+    <div class="panel-heading">
+      <h2 id="guide-title"><svg class="icon" aria-hidden="true"><use href="/icons.svg#book"></use></svg>Sandbox guide</h2>
+      <button class="quiet close" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="/icons.svg#close"></use></svg></button>
+    </div>
+    <h3>Try a burst</h3>
+    <p>With the default policy, send 10 requests. The first five can pass immediately. Select a row to inspect the rate headers and the retry delay on a 429.</p>
+    <h3>Switch algorithms</h3>
+    <p>GCRA schedules arrivals. Token bucket accumulates fractional credit. Both allow an initial burst. Sliding window weights the previous second and uses the rate limit as its capacity.</p>
+    <h3>Trip the breaker</h3>
+    <p>Select 1.5s TTFB and start a run. Slow first bytes open the circuit. Switch to Healthy to see the next recovery probe close it. Open circuits return 503 when rate capacity is available.</p>
+    <h3>Read the chart</h3>
+    <p>Each line shows events in the preceding second. Allowed includes requests that reach the upstream and fail. TTFB measures time to first byte across the last 512 completed calls. Heap covers the demo process.</p>
+    <p>Real probes and server-side simulations share your isolated policy. Only probes enter the request log. Simulations stop after 30 seconds. Idle sessions expire after 90 seconds.</p>
+  </dialog>
+  <dialog id="response-dialog" aria-labelledby="response-title">
+    <div class="panel-heading">
+      <h2 id="response-title"><svg class="icon" aria-hidden="true"><use href="/icons.svg#log"></use></svg>Probe response</h2>
+      <button class="quiet close" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="/icons.svg#close"></use></svg></button>
+    </div>
+    <h3 id="response-status"></h3>
+    <pre id="response-details"></pre>
+  </dialog>
+  <div id="feedback" role="status" class="sr-only"></div>
+</body>
+</html>
