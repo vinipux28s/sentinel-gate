@@ -1,0 +1,38 @@
+case,gen0,gen1,gen2,allocated_bytes,operations
+"BreakerPath.AdmitAndRecord: Job-HHSXOG(IterationCount=12, WarmupCount=5)",0,0,0,0,67108864
+"BreakerPath.RejectOpen: Job-HHSXOG(IterationCount=12, WarmupCount=5)",0,0,0,0,16777216
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=Gcra, Threads=1, Uniform=False]",0,0,0,0,16777216
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=Gcra, Threads=1, Uniform=True]",0,0,0,0,16777216
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=Gcra, Threads=4, Uniform=False]",0,0,0,0,2359296
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=Gcra, Threads=4, Uniform=True]",0,0,0,0,16777216
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=Gcra, Threads=16, Uniform=False]",0,0,0,0,1310720
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=Gcra, Threads=16, Uniform=True]",0,0,0,0,33554432
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=Gcra, Threads=64, Uniform=False]",0,0,0,0,1572864
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=Gcra, Threads=64, Uniform=True]",0,0,0,0,33554432
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=TokenBucket, Threads=1, Uniform=False]",0,0,0,0,16777216
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=TokenBucket, Threads=1, Uniform=True]",0,0,0,0,16777216
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=TokenBucket, Threads=4, Uniform=False]",0,0,0,0,2621440
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=TokenBucket, Threads=4, Uniform=True]",0,0,0,0,16777216
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=TokenBucket, Threads=16, Uniform=False]",0,0,0,0,1835008
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=TokenBucket, Threads=16, Uniform=True]",0,0,0,0,33554432
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=TokenBucket, Threads=64, Uniform=False]",0,0,0,0,1572864
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=TokenBucket, Threads=64, Uniform=True]",0,0,0,0,33554432
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=SlidingWindow, Threads=1, Uniform=False]",0,0,0,0,16777216
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=SlidingWindow, Threads=1, Uniform=True]",0,0,0,0,16777216
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=SlidingWindow, Threads=4, Uniform=False]",0,0,0,0,2359296
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=SlidingWindow, Threads=4, Uniform=True]",0,0,0,0,16777216
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=SlidingWindow, Threads=16, Uniform=False]",0,0,0,0,1572864
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=SlidingWindow, Threads=16, Uniform=True]",0,0,0,0,33554432
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=SlidingWindow, Threads=64, Uniform=False]",0,0,0,0,1572864
+"Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=SlidingWindow, Threads=64, Uniform=True]",0,0,0,0,16777216
+"HotPath.Gcra: Job-HHSXOG(IterationCount=12, WarmupCount=5) [Denied=False]",0,0,0,0,8388608
+"HotPath.TokenBucket: Job-HHSXOG(IterationCount=12, WarmupCount=5) [Denied=False]",0,0,0,0,8388608
+"HotPath.SlidingWindow: Job-HHSXOG(IterationCount=12, WarmupCount=5) [Denied=False]",0,0,0,0,16777216
+"HotPath.FrameworkTokenBucket: Job-HHSXOG(IterationCount=12, WarmupCount=5) [Denied=False]",0,0,0,0,16777216
+"HotPath.LockedDictionary: Job-HHSXOG(IterationCount=12, WarmupCount=5) [Denied=False]",0,0,0,0,16777216
+"HotPath.Gcra: Job-HHSXOG(IterationCount=12, WarmupCount=5) [Denied=True]",0,0,0,0,16777216
+"HotPath.TokenBucket: Job-HHSXOG(IterationCount=12, WarmupCount=5) [Denied=True]",0,0,0,0,16777216
+"HotPath.SlidingWindow: Job-HHSXOG(IterationCount=12, WarmupCount=5) [Denied=True]",0,0,0,0,8388608
+"HotPath.FrameworkTokenBucket: Job-HHSXOG(IterationCount=12, WarmupCount=5) [Denied=True]",106,0,0,671088640,16777216
+"HotPath.LockedDictionary: Job-HHSXOG(IterationCount=12, WarmupCount=5) [Denied=True]",0,0,0,0,16777216
+"KeyChurn.MillionUniqueIps: Job-YFEFPZ(IterationCount=10, WarmupCount=3)",0,0,0,0,3
