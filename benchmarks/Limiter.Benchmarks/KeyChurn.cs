@@ -1,0 +1,59 @@
+using BenchmarkDotNet.Attributes;
+using Limiter.Core;
+
+namespace Limiter.Benchmarks;
+
+[MemoryDiagnoser]
+[SimpleJob(warmupCount: 3, iterationCount: 10)]
+public class KeyChurn
+{
+    private readonly RateLimiter _limiter = new(new() { ShardCount = 64, MaxKeysPerShard = 256 });
+    private uint _sequence;
+
+    [Benchmark]
+    public int MillionUniqueIps()
+    {
+        Feed(1_000_000);
+        return _limiter.ResidentKeys;
+    }
+
+    internal void Feed(int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            // Invertible 32-bit mixer: random order, no duplicate IPs within a pass.
+            uint n = ++_sequence;
+            n = (n ^ (n >> 16)) * 0x7feb352d;
+            n = (n ^ (n >> 15)) * 0x846ca68b;
+            _limiter.TryAcquire(ClientKey.FromIPv4(n ^ (n >> 16)));
+        }
+    }
+
+    internal int Resident => _limiter.ResidentKeys;
+}
+
+internal static class MemoryProfile
+{
+    internal static void Run()
+    {
+        var churn = new KeyChurn();
+        var rows = new (int Resident, long Heap, long Rss, long Allocated)[11];
+        churn.MillionUniqueIps();
+        _ = Environment.WorkingSet;
+        for (int i = 0; i < rows.Length; i++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            if (i != 0) churn.Feed(100_000);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            rows[i] = (churn.Resident, GC.GetTotalMemory(true), Environment.WorkingSet, allocated);
+        }
+        Console.WriteLine("additional_keys,resident,managed_bytes,rss_bytes,loop_allocated_bytes");
+        for (int i = 0; i < rows.Length; i++)
+        {
+            var row = rows[i];
+            Console.WriteLine($"{i * 100_000},{row.Resident},{row.Heap},{row.Rss},{row.Allocated}");
+            if (row.Resident != 16_384 || row.Allocated != 0)
+                throw new InvalidOperationException("Capacity or allocation regression.");
+        }
+    }
+}
