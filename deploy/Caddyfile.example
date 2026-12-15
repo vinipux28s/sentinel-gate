@@ -1,0 +1,21 @@
+# Caddy on the host. Bind the containers to loopback only. Configure the
+# sidecar with the actual container-visible Caddy peer and API origin.
+example.com {
+	@protected path /api/chat /api/chat/* /api/forms /api/forms/*
+	handle @protected {
+		# Caddy immediately flushes SSE and responses of unknown length.
+		reverse_proxy 127.0.0.1:9080
+	}
+
+	# Keep the rest of the website on its original route.
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}
+
+lab.example.com {
+	# The two sample upstreams are only needed by local Compose.
+	@local path /api/chat /api/forms /metrics
+	respond @local 404
+	reverse_proxy 127.0.0.1:9081
+}
