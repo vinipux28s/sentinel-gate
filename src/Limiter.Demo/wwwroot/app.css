@@ -417,9 +417,11 @@ dialog pre { font: 12px/1.8 var(--mono); white-space: pre-wrap; overflow-wrap: a
 }
 @media (max-width: 370px) {
   :root { --pad: 12px }
-  .actions .icon, #connection span { display: none }
+  .actions .icon { display: none }
+  #connection { font-size: 10px; gap: 6px; margin-right: 1px }
   .chaos-options, .actions, .fields { gap: 5px }
-  .chaos-options label, .segments label, .endpoint { font-size: 10px }
+  .chaos-options label, .segments label { font-size: 11px }
+  .endpoint { font-size: 10px }
   .row { grid-template-columns: 1.2fr 1fr 1fr 13px }
   .row span:nth-child(4) { display: none }
   .stats .latency { gap: 6px }
