@@ -1,0 +1,40 @@
+# .NET and IDEs
+[Bb]in/
+[Oo]bj/
+.artifacts/
+artifacts/
+TestResults/
+*.trx
+*.coverage*
+*.user
+*.suo
+*.DotSettings.user
+.idea/
+.vs/
+.vscode/
+_ReSharper*/
+*.nupkg
+*.snupkg
+
+# Local runs and browser checks
+BenchmarkDotNet.Artifacts/
+.playwright-cli/
+output/
+node_modules/
+coverage/
+*.log
+*.trace
+*.nettrace
+*.dmp
+.DS_Store
+Thumbs.db
+
+# Local overrides and private material
+.env
+.env.*
+!.env.example
+*.pfx
+*.pem
+*.key
+appsettings.*.local.json
+docker-compose.override.yml
