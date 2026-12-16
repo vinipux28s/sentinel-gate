@@ -15,6 +15,7 @@ public sealed class RateLimiter : IRateLimiter
     private readonly long _scale;
     private readonly long _cost;
 
+    /// <summary>Creates an empty per-key limiter using the supplied clock or the system clock.</summary>
     public RateLimiter(RateLimitOptions options, TimeProvider? timeProvider = null)
     {
         options.Validate();
@@ -63,6 +64,7 @@ public sealed class RateLimiter : IRateLimiter
         }
     }
 
+    /// <inheritdoc/>
     public RateLimitDecision TryAcquire(ClientKey key)
     {
         uint hash = (uint)key.GetHashCode();

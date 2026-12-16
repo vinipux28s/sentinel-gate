@@ -2,16 +2,33 @@ using System.Numerics;
 
 namespace Limiter.Core;
 
-public enum CircuitState { Closed, Open, HalfOpen }
+/// <summary>Admission phase of a circuit breaker.</summary>
+public enum CircuitState
+{
+    /// <summary>Admit calls and track outcomes.</summary>
+    Closed,
+    /// <summary>Reject calls until the recovery delay expires.</summary>
+    Open,
+    /// <summary>Allow only a bounded set of recovery probes.</summary>
+    HalfOpen
+}
 
+/// <summary>Configures trip thresholds and recovery probes.</summary>
 public sealed record CircuitOptions
 {
+    /// <summary>Number of recent completed calls to retain, from 1 through 20.</summary>
     public int WindowSize { get; init; } = 20;
+    /// <summary>Minimum recorded calls before evaluating thresholds, from one through the window size.</summary>
     public int MinimumCalls { get; init; } = 10;
+    /// <summary>Failure percentage at or above which the circuit opens (1–100).</summary>
     public int ErrorPercent { get; init; } = 50;
+    /// <summary>Slow-call percentage at or above which the circuit opens (1–100).</summary>
     public int SlowPercent { get; init; } = 50;
+    /// <summary>Calls taking at least this long to return the first byte count as slow.</summary>
     public TimeSpan SlowThreshold { get; init; } = TimeSpan.FromSeconds(1);
+    /// <summary>Delay before the next recovery attempt, from one millisecond through one day.</summary>
     public TimeSpan OpenDuration { get; init; } = TimeSpan.FromSeconds(5);
+    /// <summary>Successful, fast probes required to close the circuit, from 1 through 20.</summary>
     public int ProbeCount { get; init; } = 1;
 
     internal void Validate()
@@ -36,11 +53,16 @@ public readonly struct CircuitPermit
     internal bool Granted { get; }
 }
 
+/// <summary>Gates calls to a shared resource based on recent failures and latency.</summary>
 public interface ICircuitBreaker
 {
+    /// <summary>Current phase. An expired open circuit enters recovery on the next admission attempt.</summary>
     CircuitState State { get; }
+    /// <summary>Returns true and issues a permit if a call may proceed. Complete or abandon each issued permit once.</summary>
     bool TryEnter(out CircuitPermit permit);
+    /// <summary>Records whether the permitted call failed and how long it took to receive the first byte.</summary>
     void Complete(CircuitPermit permit, bool failed, TimeSpan timeToFirstByte);
+    /// <summary>Discards a permit without recording an outcome and frees any reserved probe slot.</summary>
     void Abandon(CircuitPermit permit);
 }
 
@@ -69,6 +91,7 @@ public sealed class CircuitBreaker : ICircuitBreaker
     // old requests from the new group when the tag rolls over after 65,536 trips.
     private ulong _generation;
 
+    /// <summary>Creates a closed circuit using the supplied clock or the system clock.</summary>
     public CircuitBreaker(CircuitOptions options, TimeProvider? timeProvider = null)
     {
         options.Validate();
@@ -77,8 +100,10 @@ public sealed class CircuitBreaker : ICircuitBreaker
         _probes = (1UL << options.ProbeCount) - 1;
     }
 
+    /// <inheritdoc/>
     public CircuitState State => Mode(Volatile.Read(ref _word));
 
+    /// <inheritdoc/>
     public bool TryEnter(out CircuitPermit permit)
     {
         permit = default;
@@ -124,10 +149,12 @@ public sealed class CircuitBreaker : ICircuitBreaker
         }
     }
 
+    /// <inheritdoc/>
     public void Complete(CircuitPermit permit, bool failed, TimeSpan timeToFirstByte) =>
         Record(permit, failed, timeToFirstByte >= _options.SlowThreshold, false);
 
     // Client cancellation is not upstream failure. Return its probation slot, if any.
+    /// <inheritdoc/>
     public void Abandon(CircuitPermit permit)
     {
         if (permit.Probe != 0) Record(permit, false, false, true);

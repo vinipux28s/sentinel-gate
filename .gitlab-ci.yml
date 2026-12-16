@@ -1,15 +1,24 @@
-stages: [verify, images]
+stages: [verify, images, publish]
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_TAG'
 
 verify:
+  rules:
+    - when: on_success
   stage: verify
   image: mcr.microsoft.com/dotnet/sdk:10.0
   variables:
     DOTNET_CLI_TELEMETRY_OPTOUT: "1"
     DOTNET_NOLOGO: "1"
+    ContinuousIntegrationBuild: "true"
   script:
     - dotnet restore
-    - dotnet build --configuration Release --no-restore
-    - dotnet test --configuration Release --no-build
+    - dotnet build -c Release --no-restore -warnaserror
+    - dotnet test -c Release --no-build
+    - dotnet pack -c Release --no-build -warnaserror
 
 docker-build:
   stage: images
@@ -30,3 +39,30 @@ docker-build:
         --opt target="$TARGET" \
         --output type=oci,dest=/tmp/sentinel-"$TARGET".tar
     - test -s "/tmp/sentinel-$TARGET.tar"
+
+publish:
+  stage: publish
+  image: mcr.microsoft.com/dotnet/sdk:10.0
+  environment: nuget-release
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG =~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/'
+  id_tokens:
+    NUGET_ID_TOKEN:
+      aud: https://www.nuget.org
+  script:
+    - apt-get update && apt-get install -y --no-install-recommends jq
+    - dotnet pack src/Limiter.Core -c Release -warnaserror -p:ContinuousIntegrationBuild=true -p:PackageVersion="${CI_COMMIT_TAG#v}" -o artifacts
+    - |
+      set +x
+      set -euo pipefail
+      trap 'unset NUGET_ID_TOKEN api_key' EXIT
+      api_key=$(curl --fail --silent --show-error https://www.nuget.org/api/v2/token \
+        -H "Authorization: Bearer $NUGET_ID_TOKEN" \
+        -H 'Content-Type: application/json' \
+        -d '{"username":"vinipux28","tokenType":"ApiKey"}' |
+        jq -er '.apiKey | select(type == "string" and length > 0)')
+      unset NUGET_ID_TOKEN
+      source_url=https://api.nuget.org/v3/index.json
+      dotnet nuget push artifacts/*.nupkg --source "$source_url" --api-key "$api_key" --no-symbols --skip-duplicate
+      dotnet nuget push artifacts/*.snupkg --source "$source_url" --api-key "$api_key" --skip-duplicate
+      unset api_key
