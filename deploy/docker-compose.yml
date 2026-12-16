@@ -1,0 +1,27 @@
+services:
+  web:
+    image: ${CI_REGISTRY_IMAGE}/web:main
+    container_name: ${STACK_NAME}-web
+    restart: always
+    networks: [shared-network]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "dotnet", "Limiter.Demo.dll", "--healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    labels:
+      caddy: ${DOMAIN}
+      caddy.reverse_proxy: "{{upstreams 8080}}"
+      caddy.reverse_proxy.health_uri: /
+      caddy.reverse_proxy.health_interval: 5s
+      caddy.reverse_proxy.health_timeout: 3s
+
+networks:
+  shared-network:
+    external: true

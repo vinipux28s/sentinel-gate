@@ -35,4 +35,4 @@ All three allocated 0 B per decision. These measurements exclude HTTP and TLS.
 
 [Source](https://gitlab.com/vinipux28/sentinel-gate) ·
 [Start Docker Compose](https://gitlab.com/vinipux28/sentinel-gate/-/blob/main/README.md#quick-start) ·
-[Open the live demo locally](http://127.0.0.1:9081/)
+[Live demo](https://sentinel-gate.oleksandr-vinichenko.com/)

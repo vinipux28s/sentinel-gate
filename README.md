@@ -1,5 +1,7 @@
 # Sentinel Gate
 
+[Try the live sandbox](https://sentinel-gate.oleksandr-vinichenko.com/)
+
 A .NET 10 rate limiter and circuit breaker for streaming HTTP APIs. Run it beside your service, or use [Limiter.Core](src/Limiter.Core) on its own. A steady-state core decision allocates **0 B** in the [measured workloads](#benchmarks). HTTP forwarding, diagnostics and the browser demo allocate separately.
 
 ## Quick start
@@ -203,6 +205,14 @@ Use `--filter '*HotPath*'` to select one group. Reports go to `BenchmarkDotNet.A
 
 ## Production deployment
 
+### Public sandbox
+
+Only pushes to `main` build and push the `demo` target as `$CI_REGISTRY_IMAGE/web:main` and deploy it to [the public sandbox](https://sentinel-gate.oleksandr-vinichenko.com/). The package job needs a Docker-in-Docker runner with TLS certificate sharing. Protect `main` and set protected GitLab variables `SERVER_HOST`, `SERVER_USER` and `SSH_PRIVATE_KEY` (File type, ending in a newline) for the `production` environment.
+
+Point the domain at the server. The SSH user needs Docker Compose access, and Caddy must watch labels on the external `shared-network`. [The deploy script](deploy/main.sh) checks DNS, copies [production Compose](deploy/docker-compose.yml) to `~/apps/sentinel-gate/main`, starts `sentinel-gate-main` and verifies HTTPS. The root Compose file remains for local development.
+
+### Standalone proxy
+
 Build the standalone image and replace the example origin with an HTTP(S) authority reachable **from the container**. No path, query, credentials or fragment is allowed. The image defaults to the proxy target. The demo is a separate build target.
 
 ```sh
@@ -219,7 +229,7 @@ docker run --rm --name sentinel-proxy --stop-timeout 35 \
 1. Configure the API origin and protect it from direct public access. Use one process per independent origin or failure domain. Chat and forms in the example share an API and a breaker.
 2. Start from [deploy/Caddyfile.example](deploy/Caddyfile.example). Replace both domains and the main site's port. Caddy terminates TLS and forwards only the two protected API paths to the sidecar. Keep `/healthz` and `/metrics` on the internal network. Caddy [flushes SSE and responses of unknown length](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming) automatically.
 3. Identify the actual TCP peer visible to Kestrel. For Caddy connecting over loopback to a native sidecar, set `Proxy__TrustedProxies__0=127.0.0.1`. A Docker bridge may expose a different peer. Add only known proxy addresses or CIDRs, using indexes `__0`, `__1`, etc. Restrict access to those proxies. Validate with two real client addresses before relying on IP quotas.
-4. Send SIGTERM for shutdown. Kestrel drains active requests with a 30-second host timeout. Both images run as a non-root user and execute their own `--healthcheck` against internal port 8080. [GitLab CI](.gitlab-ci.yml) builds and tests Release, then validates both images with [rootless BuildKit](https://docs.gitlab.com/ci/docker/using_buildkit/). Self-hosted runners need user namespace support.
+4. Send SIGTERM for shutdown. Kestrel drains active requests with a 30-second host timeout. Both images run as a non-root user and execute their own `--healthcheck` against internal port 8080. [GitLab CI](.gitlab-ci.yml) builds and tests Release and validates both images with [rootless BuildKit](https://docs.gitlab.com/ci/docker/using_buildkit/). Self-hosted runners need user namespace support.
 
 ### Settings
 
