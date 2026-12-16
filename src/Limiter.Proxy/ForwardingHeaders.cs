@@ -49,6 +49,23 @@ internal static class ForwardingHeaders
         var excluded = ConnectionTokens(upstream.Headers.Connection);
         Copy(upstream.Headers, response.Headers, excluded);
         Copy(upstream.Content.Headers, response.Headers, excluded);
+        if (upstream.StatusCode == HttpStatusCode.TooManyRequests)
+            NormalizeRetryAfter(response.Headers, upstream.Headers);
+    }
+
+    private static void NormalizeRetryAfter(IHeaderDictionary headers, HttpResponseHeaders upstream)
+    {
+        string value = headers.RetryAfter.ToString();
+        if (ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out _)) return;
+
+        long seconds = 1;
+        if (RetryConditionHeaderValue.TryParse(value, out var retry) && retry.Date is { } retryAt)
+        {
+            // Interpret both HTTP dates against the same origin clock when possible.
+            var originTime = upstream.Date ?? TimeProvider.System.GetUtcNow();
+            seconds = Math.Max(0L, (long)Math.Ceiling((retryAt - originTime).TotalSeconds));
+        }
+        headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
     }
 
     private static void Copy(HttpHeaders source, IHeaderDictionary target, HashSet<string>? excluded)
