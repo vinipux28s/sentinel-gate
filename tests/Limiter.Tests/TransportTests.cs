@@ -110,12 +110,14 @@ public sealed class TransportTests
             Interlocked.Increment(ref calls);
             return ctx.Response.WriteAsync("forwarded");
         });
-        var gate = new TrafficGate(new RateLimiter(new()), new FaultyBreaker(onEntry), 10, true, NullLogger.Instance);
+        var breaker = new FaultyBreaker(onEntry);
+        var gate = new TrafficGate(new RateLimiter(new()), breaker, 10, true, NullLogger.Instance);
         await using var proxy = await TestServer.Sidecar(origin.Url, gate: gate);
         using var client = proxy.Client();
         Assert.Equal("forwarded", await client.GetStringAsync("/forms"));
         Assert.Equal(1, calls);
         Assert.Equal(1, gate.Snapshot().InternalErrors);
+        Assert.Equal(onEntry ? 0 : 1, breaker.Abandoned);
     }
 
     [Theory]
@@ -141,6 +143,7 @@ public sealed class TransportTests
             if (!onEntry) throw new InvalidOperationException("outcome failure");
         }
 
-        public void Abandon(CircuitPermit permit) => throw new InvalidOperationException("unexpected cancellation");
+        public int Abandoned { get; private set; }
+        public void Abandon(CircuitPermit permit) => Abandoned++;
     }
 }

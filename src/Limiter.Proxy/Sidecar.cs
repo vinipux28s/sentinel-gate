@@ -52,12 +52,15 @@ public sealed class Sidecar : IDisposable
             return;
         }
 
-        long start = _clock.GetTimestamp();
+        long? start = null;
         bool recorded = false;
         byte[]? buffer = null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
         try
         {
+            try { start = _clock.GetTimestamp(); }
+            catch (Exception ex) { gate.InternalFault(ex); }
+
             // Concatenation keeps the destination authority fixed even for paths starting with //.
             string target = _origin + context.Request.GetEncodedPathAndQuery();
             using var request = new HttpRequestMessage(new HttpMethod(context.Request.Method), target);
@@ -72,7 +75,7 @@ public sealed class Sidecar : IDisposable
             buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
             int read = await body.ReadAsync(buffer, deadline.Token);
             deadline.CancelAfter(Timeout.InfiniteTimeSpan);
-            gate.Complete(admission, (int)upstream.StatusCode >= 500, _clock.GetElapsedTime(start));
+            gate.Complete(admission, (int)upstream.StatusCode >= 500, Elapsed(gate, start));
             recorded = true;
             ForwardingHeaders.CopyResponse(response, upstream);
 
@@ -98,7 +101,7 @@ public sealed class Sidecar : IDisposable
         catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
         {
             if (recorded) gate.StreamError();
-            else gate.Complete(admission, true, _clock.GetElapsedTime(start));
+            else gate.Complete(admission, true, Elapsed(gate, start));
             int status = ex is OperationCanceledException || deadline.IsCancellationRequested
                 ? StatusCodes.Status504GatewayTimeout : StatusCodes.Status502BadGateway;
             _log.LogWarning("Upstream transport error {ErrorType}, status {Status}", ex.GetType().Name, status);
@@ -112,6 +115,17 @@ public sealed class Sidecar : IDisposable
         finally
         {
             if (buffer is not null) ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private TimeSpan? Elapsed(TrafficGate gate, long? start)
+    {
+        if (!start.HasValue) return null;
+        try { return _clock.GetElapsedTime(start.Value); }
+        catch (Exception ex)
+        {
+            gate.InternalFault(ex);
+            return null;
         }
     }
 

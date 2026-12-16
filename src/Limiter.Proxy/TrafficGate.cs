@@ -49,13 +49,25 @@ public sealed class TrafficGate(
         return new(decision, permit, 0);
     }
 
-    public void Complete(Admission admission, bool failed, TimeSpan ttfb)
+    public void Complete(Admission admission, bool failed, TimeSpan? ttfb)
     {
         if (failed) Interlocked.Increment(ref _failed);
-        long i = Interlocked.Increment(ref _samples) - 1;
-        Volatile.Write(ref _latencies[i & (_latencies.Length - 1)], ttfb.Ticks);
-        try { breaker.Complete(admission.Permit, failed, ttfb); }
-        catch (Exception ex) { InternalFault(ex); }
+        if (ttfb is { } elapsed)
+        {
+            long i = Interlocked.Increment(ref _samples) - 1;
+            Volatile.Write(ref _latencies[i & (_latencies.Length - 1)], elapsed.Ticks);
+        }
+        try
+        {
+            // Even when timing is unavailable the upstream status is authoritative.
+            breaker.Complete(admission.Permit, failed, ttfb.GetValueOrDefault());
+        }
+        catch (Exception ex)
+        {
+            // A failed trip can leave the only half-open probe reserved forever.
+            Abandon(admission);
+            InternalFault(ex);
+        }
     }
 
     public void Abandon(Admission admission)
@@ -66,7 +78,7 @@ public sealed class TrafficGate(
 
     internal void StreamError() => Interlocked.Increment(ref _streamErrors);
 
-    private void InternalFault(Exception error)
+    internal void InternalFault(Exception error)
     {
         Interlocked.Increment(ref _internalErrors);
         logger.LogError(error, "Internal traffic policy failure (FailOpen={FailOpen})", failOpen);
