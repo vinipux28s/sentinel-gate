@@ -17,6 +17,7 @@ services:
       start_period: 10s
     labels:
       caddy: ${DOMAIN}
+      caddy_ingress_network: shared-network
       caddy.reverse_proxy: "{{upstreams 8080}}"
       caddy.reverse_proxy.health_uri: /
       caddy.reverse_proxy.health_interval: 5s

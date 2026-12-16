@@ -81,8 +81,9 @@ package:
     DOCKER_TLS_CERTDIR: /certs
   script:
     - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
-    - docker build --target demo -t "$CI_REGISTRY_IMAGE/web:main" .
-    - docker push "$CI_REGISTRY_IMAGE/web:main"
+    - docker context create ci
+    - docker buildx create --driver docker-container --use ci
+    - docker buildx build --platform linux/amd64,linux/arm64 --target demo -t "$CI_REGISTRY_IMAGE/web:main" --push .
 
 deploy:
   extends: .main-push
