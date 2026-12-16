@@ -30,8 +30,8 @@ public sealed record CircuitOptions
 /// <summary>Complete or abandon each granted permit exactly once on its issuing breaker.</summary>
 public readonly struct CircuitPermit
 {
-    internal CircuitPermit(ulong epoch, ulong probe) => (Epoch, Probe, Granted) = (epoch, probe, true);
-    internal ulong Epoch { get; }
+    internal CircuitPermit(ulong generation, ulong probe) => (Generation, Probe, Granted) = (generation, probe, true);
+    internal ulong Generation { get; }
     internal ulong Probe { get; }
     internal bool Granted { get; }
 }
@@ -65,6 +65,9 @@ public sealed class CircuitBreaker : ICircuitBreaker
     private readonly MonotonicClock _clock;
     private readonly ulong _probes;
     private ulong _word;
+    // The packed epoch is a tag, not a permit identity. A full generation distinguishes
+    // old requests from the new group when the tag rolls over after 65,536 trips.
+    private ulong _generation;
 
     public CircuitBreaker(CircuitOptions options, TimeProvider? timeProvider = null)
     {
@@ -81,13 +84,23 @@ public sealed class CircuitBreaker : ICircuitBreaker
         permit = default;
         while (true)
         {
+            ulong generation = Volatile.Read(ref _generation);
             ulong word = Volatile.Read(ref _word);
             ulong epoch = word & EpochMask;
+            if (Tag(generation) != epoch)
+            {
+                // Trip publishes Open with the next tag. Any arriving thread can
+                // finish the generation change before the first probe is issued.
+                if (Mode(word) == CircuitState.Open && Tag(generation + 1) == epoch)
+                    Interlocked.CompareExchange(ref _generation, generation + 1, generation);
+                continue;
+            }
+
             ulong probe, next;
             switch (Mode(word))
             {
                 case CircuitState.Closed:
-                    permit = new(epoch, 0);
+                    permit = new(generation, 0);
                     return true;
                 case CircuitState.Open:
                     if ((ulong)(_clock.Ticks / TimeSpan.TicksPerMillisecond) < (word & PayloadMask))
@@ -102,9 +115,10 @@ public sealed class CircuitBreaker : ICircuitBreaker
                     next = word | probe;
                     break;
             }
+            if (Volatile.Read(ref _generation) != generation) continue;
             if (Interlocked.CompareExchange(ref _word, next, word) == word)
             {
-                permit = new(epoch, probe);
+                permit = new(generation, probe);
                 return true;
             }
         }
@@ -125,7 +139,8 @@ public sealed class CircuitBreaker : ICircuitBreaker
         while (true)
         {
             ulong word = Volatile.Read(ref _word);
-            if ((word & EpochMask) != permit.Epoch) return; // result from an earlier recovery cycle
+            if ((word & EpochMask) != Tag(permit.Generation) ||
+                Volatile.Read(ref _generation) != permit.Generation) return;
             ulong next;
             if (permit.Probe == 0)
             {
@@ -143,9 +158,11 @@ public sealed class CircuitBreaker : ICircuitBreaker
                 {
                     next = word | success;
                     if (((next >> PlaneWidth) & _probes) == _probes)
-                        next = permit.Epoch; // closed, with an empty ring
+                        next = word & EpochMask; // closed, with an empty ring
                 }
             }
+            // Trip reads the provider, which may have yielded while the circuit cycled.
+            if (Mode(next) == CircuitState.Open && Volatile.Read(ref _generation) != permit.Generation) return;
             if (Interlocked.CompareExchange(ref _word, next, word) == word) return;
         }
     }
@@ -177,5 +194,6 @@ public sealed class CircuitBreaker : ICircuitBreaker
         return Open | epoch | deadlineMs;
     }
 
+    private static ulong Tag(ulong generation) => (generation << EpochShift) & EpochMask;
     private static CircuitState Mode(ulong word) => (CircuitState)(word >> ModeShift);
 }
