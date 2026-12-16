@@ -1,6 +1,6 @@
 case,gen0,gen1,gen2,allocated_bytes,operations
 "BreakerPath.AdmitAndRecord: Job-HHSXOG(IterationCount=12, WarmupCount=5)",0,0,0,0,67108864
-"BreakerPath.RejectOpen: Job-HHSXOG(IterationCount=12, WarmupCount=5)",0,0,0,0,16777216
+"BreakerPath.RejectOpen: Job-HHSXOG(IterationCount=12, WarmupCount=5)",0,0,0,0,33554432
 "Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=Gcra, Threads=1, Uniform=False]",0,0,0,0,16777216
 "Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=Gcra, Threads=1, Uniform=True]",0,0,0,0,16777216
 "Contention.Acquire: Job-YFEFPZ(IterationCount=10, WarmupCount=3) [Algorithm=Gcra, Threads=4, Uniform=False]",0,0,0,0,2359296

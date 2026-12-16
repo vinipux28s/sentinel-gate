@@ -76,7 +76,7 @@ Time comes from `TimeProvider.GetTimestamp()` and `GetElapsedTime()`. GCRA and t
 
 **Memory and concurrency.** Each shard has a fixed array of 64-byte slots and preallocated bucket heads. Existing keys use lock-free pinning and CAS, including under contention. A shard-local writer lock serializes cold inserts, expiration and replacement. A writer must reserve an unpinned slot before reuse. An expiry scan runs when the oldest possible deadline has passed. Otherwise a clock hand gives recently hit entries a second chance. The default 64 × 256 table holds 16,384 identities. A crowded shard can evict a live key even if other shards have space. An evicted or expired key starts fresh, so size the table for the working set and allow enough idle time for normal refill.
 
-**Circuit breaker.** A single 64-bit CAS word holds the phase, recovery generation and phase-specific data. In Closed, two bitmaps form a ring of up to 20 outcomes. The breaker opens when either the error percentage or slow-call percentage reaches its threshold after the minimum volume. After the cooldown, one CAS changes Open to HalfOpen and reserves the first probe. All configured probes must succeed quickly to close. A failed or slow probe reopens the circuit. A canceled probe returns its slot. Late completions from a prior generation are ignored. When using the breaker directly, complete or abandon each granted permit exactly once.
+**Circuit breaker.** A single 64-bit CAS word holds the phase, a generation tag and the phase-specific data. Each permit also carries the full 64-bit generation so old responses stay isolated after the tag wraps. In Closed, two bitmaps form a ring of up to 20 outcomes. The breaker opens when either the error percentage or slow-call percentage reaches its threshold after the minimum volume. After the cooldown, one CAS changes Open to HalfOpen and reserves the first probe. All configured probes must succeed quickly to close. A failed or slow probe reopens the circuit. A canceled probe returns its slot. Late completions from a prior generation are ignored. When using the breaker directly, complete or abandon each granted permit exactly once.
 
 ## Benchmarks
 
@@ -110,8 +110,8 @@ The closed case includes admission and recording one healthy outcome. The open c
 
 | Method         | Mean     | Error    | StdDev   | Allocated |
 |--------------- |---------:|---------:|---------:|----------:|
-| AdmitAndRecord | 10.31 ns | 0.952 ns | 0.688 ns |         - |
-| RejectOpen     | 22.67 ns | 1.445 ns | 0.956 ns |         - |
+| AdmitAndRecord | 11.72 ns | 0.972 ns | 0.759 ns |         - |
+| RejectOpen     | 23.02 ns | 1.405 ns | 1.097 ns |         - |
 
 ### Contention scaling
 
@@ -245,10 +245,10 @@ Settings bind once from the `Proxy` configuration section. Use environment varia
 ### Wire behavior
 
 - For each admission decision the proxy sets `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` on the response. Limit means immediate capacity. Reset is the number of seconds until full recovery if idle, rounded up.
-- Rate admission runs first. A 429 includes `Retry-After` in whole seconds rounded up. With capacity available, an open circuit or exhausted probe budget returns 503 and `X-Circuit-State: Open`. A circuit rejection consumes rate capacity.
+- Rate admission runs first. A 429 includes `Retry-After` in whole seconds rounded up. For upstream 429s, the proxy preserves numeric delays, converts HTTP dates to seconds relative to the upstream date when available, and defaults to one second for a missing or invalid delay. With capacity available, an open circuit or exhausted probe budget returns 503 and `X-Circuit-State: Open`. A circuit rejection consumes rate capacity.
 - A trusted peer's `X-Forwarded-For` list is traversed from right to left until the first untrusted address. A malformed trusted suffix falls back to the socket peer. The sidecar replaces forwarding headers and removes connection-specific fields. Keep [ASP.NET Core automatic forwarding](https://learn.microsoft.com/en-us/aspnet/core/host-and-deploy/proxy-load-balancer?view=aspnetcore-10.0) disabled so only one layer interprets the chain.
 - The proxy never follows redirects or shares a cookie jar. `ResponseHeadersRead` and a pooled buffer allow streaming uploads and responses. Time to first byte (TTFB) ends at the first response body read, or EOF for a bodyless reply. Headers alone cannot disguise a slow first token.
-- Upstream 5xx and transport failures before the first byte count against the breaker. Transport failures produce 502 and deadlines produce 504. A client cancellation releases the permit. Later stream errors abort the partial response and increment `streamErrors` without recording a second outcome. Requests are never replayed.
+- Upstream 5xx and transport failures before the first byte count against the breaker. Transport failures produce 502 and deadlines produce 504. A client cancellation releases the permit. Later stream errors abort the partial response and increment `streamErrors` without recording a second outcome. Requests are never replayed. A timing fault is logged and the missing latency sample is skipped. The proxy still records the upstream status and releases the permit if recording fails.
 - `GET /healthz` indicates local liveness. `GET /metrics` returns JSON with admissions, drops, circuit rejections, failures, policy errors, stream errors, breaker state, active keys and nearest-rank p50/p95/p99 TTFB in milliseconds over the last 512 samples. These operational endpoints bypass admission.
 
 ## Sandbox limits
