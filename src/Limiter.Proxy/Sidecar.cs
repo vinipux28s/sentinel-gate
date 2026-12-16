@@ -35,7 +35,8 @@ public sealed class Sidecar : IDisposable
         { Timeout = Timeout.InfiniteTimeSpan };
     }
 
-    public async Task ForwardAsync(HttpContext context, TrafficGate gate)
+    /// <summary>Optionally choose a path after admission. The origin remains fixed.</summary>
+    public async Task ForwardAsync(HttpContext context, TrafficGate gate, Func<PathString>? selectPath = null)
     {
         IPAddress client = _identity.Resolve(context.Connection.RemoteIpAddress, context.Request.Headers["X-Forwarded-For"]);
         Admission admission = gate.Enter(ClientKey.FromAddress(client));
@@ -58,6 +59,7 @@ public sealed class Sidecar : IDisposable
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
         try
         {
+            if (selectPath != null) context.Request.Path = selectPath();
             try { start = _clock.GetTimestamp(); }
             catch (Exception ex) { gate.InternalFault(ex); }
 

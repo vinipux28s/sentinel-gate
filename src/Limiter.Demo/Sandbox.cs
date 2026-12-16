@@ -171,23 +171,29 @@ public sealed class Sandbox
         while (_pending.TryDequeue(out var pending, out _)) _gate.Abandon(pending.Admission);
     }
 
-    internal bool TryProbe(out TrafficGate gate, out string path)
+    internal bool TryProbe(out TrafficGate gate)
     {
         lock (_sync)
         {
             gate = _gate;
-            path = "/ok";
             long now = Now;
             if (_retired || _probes >= MaxProbes || !_http.TrySpend(now)) return false;
             _lastAction = now;
             _probes++;
-            path = _chaos switch
+            return true;
+        }
+    }
+
+    internal PathString SelectProbePath()
+    {
+        lock (_sync)
+        {
+            return _chaos switch
             {
                 ChaosMode.Slow => "/slow",
                 ChaosMode.Failures when (++_webCalls & 1) == 1 => "/fail",
                 _ => "/ok"
             };
-            return true;
         }
     }
 

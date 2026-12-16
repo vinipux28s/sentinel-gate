@@ -34,7 +34,7 @@ public sealed class ProbeUpstream(ILogger<Sidecar> logger) : IHostedService, IAs
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
         }
-        if (!session.TryProbe(out var gate, out var path))
+        if (!session.TryProbe(out var gate))
         {
             context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
             context.Response.Headers.RetryAfter = "1";
@@ -44,11 +44,10 @@ public sealed class ProbeUpstream(ILogger<Sidecar> logger) : IHostedService, IAs
         try
         {
             context.Request.PathBase = "";
-            context.Request.Path = path;
             context.Request.QueryString = QueryString.Empty;
             context.Request.Headers.Clear();
             context.Response.Headers.CacheControl = "no-store";
-            await _proxy!.ForwardAsync(context, gate);
+            await _proxy!.ForwardAsync(context, gate, session.SelectProbePath);
         }
         finally { session.EndProbe(); }
     }

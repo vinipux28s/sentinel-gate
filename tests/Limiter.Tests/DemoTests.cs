@@ -137,6 +137,29 @@ public sealed class DemoTests
     }
 
     [Fact]
+    public async Task DeniedProbesDoNotAdvanceAlternatingUpstreamFailures()
+    {
+        var clock = new ManualClock();
+        await using var demo = await TestServer.Start(DemoHost.Build([], builder =>
+        {
+            TestServer.Configure(builder);
+            builder.Services.AddSingleton<TimeProvider>(clock);
+        }));
+        using var visitor = await Visitor(demo);
+        using var config = await visitor.PostAsJsonAsync("/api/config", new { rate = 1, burst = 1 });
+        config.EnsureSuccessStatusCode();
+        using var chaos = await visitor.PostAsync("/api/chaos/Failures", null);
+        chaos.EnsureSuccessStatusCode();
+        using var first = await visitor.PostAsync("/api/probe", null);
+        Assert.Equal(HttpStatusCode.InternalServerError, first.StatusCode);
+        using var denied = await visitor.PostAsync("/api/probe", null);
+        Assert.Equal(HttpStatusCode.TooManyRequests, denied.StatusCode);
+        clock.AdvanceMs(1000);
+        using var next = await visitor.PostAsync("/api/probe", null);
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+    }
+
+    [Fact]
     public async Task SseReportsLiveCountersAndOnlyAllowsOneSubscription()
     {
         await using var demo = await TestServer.Start(DemoHost.Build([], TestServer.Configure));
