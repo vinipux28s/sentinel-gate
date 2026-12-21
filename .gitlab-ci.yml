@@ -83,6 +83,14 @@ package:
     - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
     - docker context create ci
     - docker buildx create --driver docker-container --use ci
+    - |
+      if [ -n "${UMAMI_TOKEN:-}" ]; then
+        apk add --no-cache nodejs
+        node ci/umami.cjs sentinel-gate.oleksandr-vinichenko.com src/Limiter.Demo/wwwroot/index.html
+      else
+        echo "Automatic Umami registration inactive for this build"
+      fi
+      unset UMAMI_TOKEN
     - docker buildx build --platform linux/amd64,linux/arm64 --target demo -t "$CI_REGISTRY_IMAGE/web:main" --push .
 
 deploy:
