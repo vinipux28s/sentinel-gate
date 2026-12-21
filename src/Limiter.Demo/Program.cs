@@ -44,7 +44,10 @@ public static class DemoHost
         app.Use(async (context, next) =>
         {
             context.Response.Headers.ContentSecurityPolicy =
-                "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+                "default-src 'self'; " +
+                "script-src 'self' https://analytics.oleksandr-vinichenko.com/script.js; " +
+                "connect-src 'self' https://analytics.oleksandr-vinichenko.com/api/send; " +
+                "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
             context.Response.Headers.XContentTypeOptions = "nosniff";
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
             await next();
