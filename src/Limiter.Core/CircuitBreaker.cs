@@ -128,7 +128,7 @@ public sealed class CircuitBreaker : ICircuitBreaker
                     permit = new(generation, 0);
                     return true;
                 case CircuitState.Open:
-                    if ((ulong)(_clock.Ticks / TimeSpan.TicksPerMillisecond) < (word & PayloadMask))
+                    if ((ulong)_clock.Ticks < (word & PayloadMask) * TimeSpan.TicksPerMillisecond)
                         return false;
                     probe = 1;
                     next = HalfOpen | epoch | probe;
