@@ -6,7 +6,78 @@ public sealed class BoundaryTests
 {
     private static readonly ClientKey Key = new(42, 17);
 
+    [Fact]
+    public void DefaultTableReachesAndHoldsTheDocumentedCap()
+    {
+        var limiter = new RateLimiter(new(), new ManualClock());
+        for (uint i = 0; i < 200_000; i++) limiter.TryAcquire(ClientKey.FromIPv4(i));
+        Assert.Equal(65_536, limiter.ResidentKeys);
+        Assert.Equal(65_536, limiter.ActiveKeys);
+    }
+
     [Theory]
+    [InlineData(RateAlgorithm.Gcra)]
+    [InlineData(RateAlgorithm.TokenBucket)]
+    [InlineData(RateAlgorithm.SlidingWindow)]
+    public void SubsecondDenialRenewsActivityUntilTheExactIdleBoundary(RateAlgorithm algorithm)
+    {
+        var clock = new ManualClock();
+        var limiter = new RateLimiter(new()
+        {
+            Algorithm = algorithm,
+            Limit = 1,
+            Period = TimeSpan.FromHours(1),
+            IdleTimeout = TimeSpan.FromSeconds(4)
+        }, clock);
+        Assert.True(limiter.TryAcquire(Key).IsAllowed);
+        clock.AdvanceMs(900);
+        Assert.False(limiter.TryAcquire(Key).IsAllowed);
+        clock.Advance(TimeSpan.FromSeconds(4) - TimeSpan.FromTicks(1));
+        Assert.Equal(1, limiter.ActiveKeys);
+        clock.Advance(TimeSpan.FromTicks(1));
+        Assert.Equal(0, limiter.ActiveKeys);
+        Assert.True(limiter.TryAcquire(Key).IsAllowed);
+    }
+
+    [Fact]
+    public void GcraDiscardsFutureDebtAtTheLastAdmittedAttemptsIdleBoundary()
+    {
+        var clock = new ManualClock();
+        var limiter = new RateLimiter(new()
+        {
+            Limit = 1, Burst = 10, Period = TimeSpan.FromHours(1)
+        }, clock);
+        for (int i = 0; i < 9; i++) Assert.True(limiter.TryAcquire(Key).IsAllowed);
+        clock.AdvanceMs(900);
+        Assert.Equal(new(true, 10, 0, 0, 35_999_100), limiter.TryAcquire(Key));
+        clock.AdvanceMs(119_999);
+        Assert.Equal(1, limiter.ActiveKeys);
+        clock.AdvanceMs(1);
+        Assert.Equal(new(true, 10, 9, 0, 3_600_000), limiter.TryAcquire(Key));
+    }
+
+    [Fact]
+    public async Task ConcurrentRenewalAfterExpiryGrantsOnlyOneFreshBurst()
+    {
+        var clock = new ManualClock();
+        var limiter = new RateLimiter(new()
+        {
+            ShardCount = 1, MaxKeysPerShard = 1, Limit = 1, Burst = 7,
+            Period = TimeSpan.FromHours(1), IdleTimeout = TimeSpan.FromSeconds(1)
+        }, clock);
+        for (int i = 0; i < 7; i++) Assert.True(limiter.TryAcquire(Key).IsAllowed);
+        clock.AdvanceMs(1000);
+        int admitted = 0;
+        await Contention.Run(_ =>
+        {
+            if (limiter.TryAcquire(Key).IsAllowed) Interlocked.Increment(ref admitted);
+        });
+        Assert.Equal(7, admitted);
+        Assert.Equal(1, limiter.ResidentKeys);
+    }
+
+    [Theory]
+    [InlineData(RateAlgorithm.Gcra, 42)]
     [InlineData(RateAlgorithm.Gcra, 63)]
     [InlineData(RateAlgorithm.TokenBucket, 48)]
     [InlineData(RateAlgorithm.TokenBucket, 63)]
