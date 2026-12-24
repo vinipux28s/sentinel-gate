@@ -7,7 +7,11 @@ namespace Limiter.Benchmarks;
 [SimpleJob(warmupCount: 3, iterationCount: 10)]
 public class KeyChurn
 {
-    private readonly RateLimiter _limiter = new(new() { ShardCount = 64, MaxKeysPerShard = 256 });
+    private readonly RateLimiter _limiter;
+
+    public KeyChurn() : this(256) { }
+
+    internal KeyChurn(int slots) => _limiter = new(new() { MaxKeysPerShard = slots });
     private uint _sequence;
 
     [Benchmark]
@@ -55,5 +59,29 @@ internal static class MemoryProfile
             if (row.Resident != 16_384 || row.Allocated != 0)
                 throw new InvalidOperationException("Capacity or allocation regression.");
         }
+    }
+}
+
+[MemoryDiagnoser]
+[SimpleJob(warmupCount: 2, iterationCount: 5, invocationCount: 1)]
+public class FocusedCapacity
+{
+    [Params(16_384, 65_536, 131_072)]
+    public int Keys { get; set; }
+
+    private KeyChurn _churn = null!;
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        _churn = new(Keys / 64);
+        _churn.MillionUniqueIps();
+    }
+
+    [Benchmark]
+    public void MillionUniqueIps()
+    {
+        if (_churn.MillionUniqueIps() != Keys)
+            throw new InvalidOperationException("Unexpected resident count.");
     }
 }

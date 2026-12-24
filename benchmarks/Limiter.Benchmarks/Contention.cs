@@ -7,13 +7,6 @@ namespace Limiter.Benchmarks;
 [SimpleJob(warmupCount: 3, iterationCount: 10)]
 public class Contention
 {
-    private const int Batch = 262_144;
-    private Thread[] _workers = null!;
-    private Barrier _barrier = null!;
-    private RateLimiter _limiter = null!;
-    private volatile bool _stopping;
-    private int _denied;
-
     [Params(RateAlgorithm.Gcra, RateAlgorithm.TokenBucket, RateAlgorithm.SlidingWindow)]
     public RateAlgorithm Algorithm { get; set; }
 
@@ -23,13 +16,56 @@ public class Contention
     [Params(false, true)]
     public bool Uniform { get; set; }
 
+    private readonly WorkerBatch _batch = new();
+
     [GlobalSetup]
-    public void Setup()
+    public void Setup() => _batch.Start(Algorithm, Threads, Uniform);
+
+    [Benchmark(OperationsPerInvoke = WorkerBatch.Size)]
+    public void Acquire() => _batch.Run();
+
+    [GlobalCleanup]
+    public void Cleanup() => _batch.Stop();
+}
+
+[MemoryDiagnoser]
+[SimpleJob(warmupCount: 3, iterationCount: 7, invocationCount: 2)]
+public class FocusedHotKey
+{
+    [Params(1, 4, 16, 64)]
+    public int Threads { get; set; }
+
+    private readonly WorkerBatch _batch = new();
+
+    [GlobalSetup]
+    public void Setup() => _batch.Start(RateAlgorithm.Gcra, Threads, false);
+
+    [Benchmark(OperationsPerInvoke = WorkerBatch.Size)]
+    public void Acquire() => _batch.Run();
+
+    [GlobalCleanup]
+    public void Cleanup() => _batch.Stop();
+}
+
+internal sealed class WorkerBatch
+{
+    internal const int Size = 262_144;
+    private Thread[] _workers = null!;
+    private Barrier _barrier = null!;
+    private RateLimiter _limiter = null!;
+    private volatile bool _stopping;
+    private int _denied;
+
+    private bool _uniform;
+
+    internal void Start(RateAlgorithm algorithm, int threads, bool uniform)
     {
-        _limiter = new(HotPath.Fast with { Algorithm = Algorithm });
-        _barrier = new(Threads + 1);
-        _workers = new Thread[Threads];
-        for (int i = 0; i < Threads; i++)
+        _uniform = uniform;
+        _limiter = new(HotPath.Fast with { Algorithm = algorithm });
+        _limiter.TryAcquire(ClientKey.FromIPv4(0));
+        _barrier = new(threads + 1);
+        _workers = new Thread[threads];
+        for (int i = 0; i < threads; i++)
         {
             int id = i;
             _workers[i] = new Thread(() => Work(id)) { IsBackground = true };
@@ -40,7 +76,7 @@ public class Contention
     private void Work(int id)
     {
         uint seed = (uint)(id * 719);
-        int n = Batch / Threads;
+        int n = Size / _workers.Length;
         while (true)
         {
             _barrier.SignalAndWait();
@@ -49,7 +85,7 @@ public class Contention
             for (int i = 0; i < n; i++)
             {
                 // A permutation of 4096 identities per worker, with a different offset.
-                uint key = Uniform ? (++seed * 2654435761u) & 4095 : 0;
+                uint key = _uniform ? (++seed * 2654435761u) & 4095 : 0;
                 if (!_limiter.TryAcquire(ClientKey.FromIPv4(key)).IsAllowed) denied++;
             }
             if (denied != 0) Interlocked.Add(ref _denied, denied);
@@ -57,16 +93,14 @@ public class Contention
         }
     }
 
-    [Benchmark(OperationsPerInvoke = Batch)]
-    public void Acquire()
+    internal void Run()
     {
         _barrier.SignalAndWait();
         _barrier.SignalAndWait();
         if (_denied != 0) throw new InvalidOperationException("Rate ceiling reached during scaling test.");
     }
 
-    [GlobalCleanup]
-    public void Cleanup()
+    internal void Stop()
     {
         _stopping = true;
         _barrier.SignalAndWait();
