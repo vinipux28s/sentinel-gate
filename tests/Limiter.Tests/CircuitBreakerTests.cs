@@ -117,19 +117,20 @@ public sealed class CircuitBreakerTests
     }
 
     [Fact]
-    public void SteadyStateDecisionAndOutcomeAreAllocationFree()
-    {
-        var breaker = new CircuitBreaker(Policy);
-        for (int i = 0; i < 10_000; i++) Call(breaker);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 100_000; i++)
+    public Task SteadyStateDecisionAndOutcomeAreAllocationFree() =>
+        AllocationMeasurement.Run(() =>
         {
-            breaker.TryEnter(out var permit);
-            breaker.Complete(permit, false, TimeSpan.Zero);
-        }
-        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.Equal(0, bytes);
-    }
+            var breaker = new CircuitBreaker(Policy);
+            for (int i = 0; i < 10_000; i++) Call(breaker);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100_000; i++)
+            {
+                breaker.TryEnter(out var permit);
+                breaker.Complete(permit, false, TimeSpan.Zero);
+            }
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(0, bytes);
+        });
 
     [Fact]
     public void InvalidPoliciesAreRejected()

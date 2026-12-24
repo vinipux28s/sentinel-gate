@@ -107,21 +107,18 @@ public sealed class AuditTests
 
     [Fact]
     public Task OpenRejectionAllocatesNothing() =>
-        Task.Factory.StartNew(MeasureOpenRejection, CancellationToken.None,
-            TaskCreationOptions.LongRunning, TaskScheduler.Default);
-
-    private static void MeasureOpenRejection()
-    {
-        var breaker = new CircuitBreaker(new() { MinimumCalls = 1 }, new ManualClock());
-        Assert.True(breaker.TryEnter(out var permit));
-        breaker.Complete(permit, true, default);
-        for (int i = 0; i < 10000; i++) breaker.TryEnter(out _);
-        int admitted = 0;
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 100000; i++)
-            if (breaker.TryEnter(out _)) admitted++;
-        long delta = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.Equal(0, admitted);
-        Assert.Equal(0, delta);
-    }
+        AllocationMeasurement.Run(() =>
+        {
+            var breaker = new CircuitBreaker(new() { MinimumCalls = 1 }, new ManualClock());
+            Assert.True(breaker.TryEnter(out var permit));
+            breaker.Complete(permit, true, default);
+            for (int i = 0; i < 10000; i++) breaker.TryEnter(out _);
+            int admitted = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100000; i++)
+                if (breaker.TryEnter(out _)) admitted++;
+            long delta = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(0, admitted);
+            Assert.Equal(0, delta);
+        });
 }

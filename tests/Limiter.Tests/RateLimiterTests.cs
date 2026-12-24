@@ -145,14 +145,15 @@ public sealed class RateLimiterTests
     [InlineData(RateAlgorithm.Gcra)]
     [InlineData(RateAlgorithm.TokenBucket)]
     [InlineData(RateAlgorithm.SlidingWindow)]
-    public void UniqueIpChurnAllocatesNoManagedMemoryAfterWarmup(RateAlgorithm algorithm)
-    {
-        var limiter = new RateLimiter(Small with { Algorithm = algorithm, ShardCount = 8, MaxKeysPerShard = 32 });
-        for (uint i = 0; i < 10_000; i++) limiter.TryAcquire(ClientKey.FromIPv4(i));
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (uint i = 0; i < 1_000_000; i++) limiter.TryAcquire(ClientKey.FromIPv4(i * 2654435761u));
-        long delta = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.Equal(0, delta);
-        Assert.Equal(256, limiter.ResidentKeys);
-    }
+    public Task UniqueIpChurnAllocatesNoManagedMemoryAfterWarmup(RateAlgorithm algorithm) =>
+        AllocationMeasurement.Run(() =>
+        {
+            var limiter = new RateLimiter(Small with { Algorithm = algorithm, ShardCount = 8, MaxKeysPerShard = 32 });
+            for (uint i = 0; i < 10_000; i++) limiter.TryAcquire(ClientKey.FromIPv4(i));
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (uint i = 0; i < 1_000_000; i++) limiter.TryAcquire(ClientKey.FromIPv4(i * 2654435761u));
+            long delta = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(0, delta);
+            Assert.Equal(256, limiter.ResidentKeys);
+        });
 }

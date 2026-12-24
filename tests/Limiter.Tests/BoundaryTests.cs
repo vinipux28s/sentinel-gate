@@ -138,28 +138,29 @@ public sealed class BoundaryTests
     [InlineData(RateAlgorithm.Gcra)]
     [InlineData(RateAlgorithm.TokenBucket)]
     [InlineData(RateAlgorithm.SlidingWindow)]
-    public void SuccessfulAndRejectedResidentCallsAllocateZeroBytes(RateAlgorithm algorithm)
-    {
-        var clock = new ManualClock();
-        var limiter = new RateLimiter(new() { Algorithm = algorithm, Limit = 1 }, clock);
-        int allowed = 0;
-        for (int i = 0; i < 10_000; i++)
+    public Task SuccessfulAndRejectedResidentCallsAllocateZeroBytes(RateAlgorithm algorithm) =>
+        AllocationMeasurement.Run(() =>
         {
-            clock.AdvanceMs(2000);
-            limiter.TryAcquire(Key);
-            limiter.TryAcquire(Key);
-        }
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 100_000; i++)
-        {
-            clock.AdvanceMs(2000);
-            if (limiter.TryAcquire(Key).IsAllowed) allowed++;
-            if (limiter.TryAcquire(Key).IsAllowed) allowed++;
-        }
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.Equal(100_000, allowed);
-        Assert.Equal(0, allocated);
-    }
+            var clock = new ManualClock();
+            var limiter = new RateLimiter(new() { Algorithm = algorithm, Limit = 1 }, clock);
+            int allowed = 0;
+            for (int i = 0; i < 10_000; i++)
+            {
+                clock.AdvanceMs(2000);
+                limiter.TryAcquire(Key);
+                limiter.TryAcquire(Key);
+            }
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100_000; i++)
+            {
+                clock.AdvanceMs(2000);
+                if (limiter.TryAcquire(Key).IsAllowed) allowed++;
+                if (limiter.TryAcquire(Key).IsAllowed) allowed++;
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(100_000, allowed);
+            Assert.Equal(0, allocated);
+        });
 
     [Fact]
     public async Task AThrowingClockDoesNotLeaveARecycledSlotPinned()
