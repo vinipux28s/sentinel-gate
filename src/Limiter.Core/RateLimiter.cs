@@ -83,13 +83,14 @@ public sealed class RateLimiter : IRateLimiter
                 RateAlgorithm.TokenBucket => TokenBucket(old, now, out next),
                 _ => SlidingWindow(old, now, out next)
             };
-            if (!decision.IsAllowed || Interlocked.CompareExchange(ref slot.State, next, old) == old)
+            long observed = decision.IsAllowed ? Interlocked.CompareExchange(ref slot.State, next, old) : old;
+            if (observed == old)
             {
                 slot.Touch(now);
                 return decision;
             }
 
-            old = Volatile.Read(ref slot.State);
+            old = observed;
             now = _clock.Ticks;
         }
     }

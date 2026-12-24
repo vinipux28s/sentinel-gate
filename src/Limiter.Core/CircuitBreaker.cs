@@ -163,9 +163,9 @@ public sealed class CircuitBreaker : ICircuitBreaker
     private void Record(CircuitPermit permit, bool failed, bool slow, bool abandoned)
     {
         if (!permit.Granted) return;
+        ulong word = Volatile.Read(ref _word);
         while (true)
         {
-            ulong word = Volatile.Read(ref _word);
             if ((word & EpochMask) != Tag(permit.Generation) ||
                 Volatile.Read(ref _generation) != permit.Generation) return;
             ulong next;
@@ -190,7 +190,9 @@ public sealed class CircuitBreaker : ICircuitBreaker
             }
             // Trip reads the provider, which may have yielded while the circuit cycled.
             if (Mode(next) == CircuitState.Open && Volatile.Read(ref _generation) != permit.Generation) return;
-            if (Interlocked.CompareExchange(ref _word, next, word) == word) return;
+            ulong observed = Interlocked.CompareExchange(ref _word, next, word);
+            if (observed == word) return;
+            word = observed;
         }
     }
 
