@@ -8,11 +8,11 @@ namespace Limiter.Benchmarks;
 public class KeyChurn
 {
     private readonly RateLimiter _limiter;
+    private uint _sequence;
 
     public KeyChurn() : this(256) { }
 
     internal KeyChurn(int slots) => _limiter = new(new() { MaxKeysPerShard = slots });
-    private uint _sequence;
 
     [Benchmark]
     public int MillionUniqueIps()
@@ -38,9 +38,11 @@ public class KeyChurn
 
 internal static class MemoryProfile
 {
-    internal static void Run()
+    internal static void Run(int capacity = 16_384)
     {
-        var churn = new KeyChurn();
+        if (capacity is not (16_384 or 65_536 or 131_072))
+            throw new ArgumentOutOfRangeException(nameof(capacity));
+        var churn = new KeyChurn(capacity / 64);
         var rows = new (int Resident, long Heap, long Rss, long Allocated)[11];
         churn.MillionUniqueIps();
         _ = Environment.WorkingSet;
@@ -56,7 +58,7 @@ internal static class MemoryProfile
         {
             var row = rows[i];
             Console.WriteLine($"{i * 100_000},{row.Resident},{row.Heap},{row.Rss},{row.Allocated}");
-            if (row.Resident != 16_384 || row.Allocated != 0)
+            if (row.Resident != capacity || row.Allocated != 0)
                 throw new InvalidOperationException("Capacity or allocation regression.");
         }
     }
