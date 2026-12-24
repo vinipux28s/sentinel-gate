@@ -106,7 +106,11 @@ public sealed class AuditTests
     }
 
     [Fact]
-    public void OpenRejectionAllocatesNothing()
+    public Task OpenRejectionAllocatesNothing() =>
+        Task.Factory.StartNew(MeasureOpenRejection, CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static void MeasureOpenRejection()
     {
         var breaker = new CircuitBreaker(new() { MinimumCalls = 1 }, new ManualClock());
         Assert.True(breaker.TryEnter(out var permit));
