@@ -10,7 +10,7 @@ public class Contention
     [Params(RateAlgorithm.Gcra, RateAlgorithm.TokenBucket, RateAlgorithm.SlidingWindow)]
     public RateAlgorithm Algorithm { get; set; }
 
-    [Params(1, 4, 16, 64)]
+    [Params(1, 2, 4, 8, 16)]
     public int Threads { get; set; }
 
     [Params(false, true)]
@@ -32,7 +32,7 @@ public class Contention
 [SimpleJob(warmupCount: 3, iterationCount: 7, invocationCount: 2)]
 public class FocusedHotKey
 {
-    [Params(1, 4, 16, 64)]
+    [Params(1, 2, 4, 8, 16)]
     public int Threads { get; set; }
 
     private readonly WorkerBatch _batch = new();
@@ -55,13 +55,15 @@ internal sealed class WorkerBatch
     private RateLimiter _limiter = null!;
     private volatile bool _stopping;
     private int _denied;
+    private int _expectedDenied;
 
     private bool _uniform;
 
-    internal void Start(RateAlgorithm algorithm, int threads, bool uniform)
+    internal void Start(RateAlgorithm algorithm, int threads, bool uniform, bool reject = false)
     {
         _uniform = uniform;
-        _limiter = new(HotPath.Fast with { Algorithm = algorithm });
+        _expectedDenied = reject ? Size : 0;
+        _limiter = new(reject ? new() { Limit = 1, Period = TimeSpan.FromDays(1) } : HotPath.Fast with { Algorithm = algorithm });
         _limiter.TryAcquire(ClientKey.FromIPv4(0));
         _barrier = new(threads + 1);
         _workers = new Thread[threads];
@@ -97,7 +99,8 @@ internal sealed class WorkerBatch
     {
         _barrier.SignalAndWait();
         _barrier.SignalAndWait();
-        if (_denied != 0) throw new InvalidOperationException("Rate ceiling reached during scaling test.");
+        if (_denied != _expectedDenied) throw new InvalidOperationException("Unexpected decision count.");
+        _denied = 0;
     }
 
     internal void Stop()
@@ -107,4 +110,22 @@ internal sealed class WorkerBatch
         foreach (var thread in _workers) thread.Join();
         _barrier.Dispose();
     }
+}
+
+[MemoryDiagnoser]
+[SimpleJob(warmupCount: 3, iterationCount: 7, invocationCount: 2)]
+public class DeniedHotKey
+{
+    [Params(1, 2, 4, 8, 16)]
+    public int Threads { get; set; }
+    private readonly WorkerBatch _batch = new();
+
+    [GlobalSetup]
+    public void Setup() => _batch.Start(RateAlgorithm.Gcra, Threads, false, reject: true);
+
+    [Benchmark(OperationsPerInvoke = WorkerBatch.Size)]
+    public void Reject() => _batch.Run();
+
+    [GlobalCleanup]
+    public void Cleanup() => _batch.Stop();
 }
