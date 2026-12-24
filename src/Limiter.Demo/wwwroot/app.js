@@ -145,6 +145,7 @@ async function applyPolicy(force = false) {
     burst: policy.elements.burst.valueAsNumber || lastConfig.burst, ...breaker };
   if (force || Object.keys(config).some(k => config[k] !== lastConfig[k])) {
     await post("config", config);
+    window.umami?.track("policy_applied");
     lastConfig = config;
     chart.reset();
     render({ metrics: { allowed: 0, dropped: 0, failed: 0, circuitOpen: 0, activeKeys: 0, circuitState: "Closed" },
@@ -226,17 +227,20 @@ policy.addEventListener("change", controls);
 $("#run").addEventListener("click", () => {
   if (!running && !policy.reportValidity()) return;
   action(async () => {
-    if (running) await post("stop");
-    else {
+    if (running) {
+      await post("stop");
+      window.umami?.track("demo_stopped");
+    } else {
       await applyPolicy();
       await post("start/" + selected("preset"));
+      window.umami?.track("demo_started");
     }
   });
 });
 $("#presets").addEventListener("change", () => text("#preset-description", patterns[selected("preset")]));
 $("#chaos").addEventListener("change", () => action(async () => {
   const mode = selected("chaos");
-  try { await post("chaos/" + mode); currentChaos = mode; }
+  try { await post("chaos/" + mode); currentChaos = mode; window.umami?.track("chaos_changed"); }
   finally { choose("chaos", currentChaos); }
 }));
 $("#tune").addEventListener("click", () => {
@@ -249,7 +253,10 @@ breakerForm.addEventListener("submit", event => {
   text("#thresholds", breaker.errorPercent + "% · " + breaker.slowMs + " ms");
   $("#settings").close();
 });
-$("#guide").addEventListener("click", () => $("#guide-dialog").showModal());
+$("#guide").addEventListener("click", () => {
+  $("#guide-dialog").showModal();
+  window.umami?.track("guide_opened");
+});
 for (const close of document.querySelectorAll(".close"))
   close.addEventListener("click", () => close.closest("dialog").close());
 $("#clear").addEventListener("click", clearLog);

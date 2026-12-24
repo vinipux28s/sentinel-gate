@@ -34,7 +34,7 @@ async function main([domain, ...files]) {
   const originals = files.map(file => [file, fs.readFileSync(file, 'utf8')]);
   const id = await resolve(domain);
   if (!files.length) return console.log(id);
-  const tag = '<script defer src="' + base + '/script.js" data-website-id="' + id + '" data-domains="' + domain + '"></script>';
+  const tag = '<script defer src="' + base + '/script.js" data-website-id="' + id + '" data-domains="' + domain + '" data-do-not-track="true" data-exclude-search="true" data-exclude-hash="true" data-performance="true"></script><script defer src="/analytics-events.js"></script>';
   for (const [file, source] of originals) {
     if (source.includes(tag)) continue;
     if (source.includes('data-website-id')) throw Error('Existing tracker in ' + file);
