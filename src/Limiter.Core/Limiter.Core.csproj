@@ -2,8 +2,8 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>Limiter.Core</PackageId>
-    <PackageVersion>0.2.0</PackageVersion>
-    <PackageReleaseNotes>Default capacity increases to 65,536 keys. Set MaxKeysPerShard to 256 to retain the previous per-shard allocation. Idle expiration and admission logic are unchanged.</PackageReleaseNotes>
+    <PackageVersion>0.3.0</PackageVersion>
+    <PackageReleaseNotes>Reuse failed compare-and-swap results in quota and breaker updates. Simplify open deadline checks. No public API changes or runtime dependencies. Exact idle expiration still includes denied attempts.</PackageReleaseNotes>
     <Authors>vinipux28</Authors>
     <Description>Bounded per-key rate limiting and a circuit breaker for .NET 10 with no runtime package dependencies.</Description>
     <PackageTags>rate-limiting;gcra;token-bucket;sliding-window;circuit-breaker</PackageTags>
