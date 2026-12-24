@@ -4,7 +4,7 @@ using Limiter.Core;
 namespace Limiter.Benchmarks;
 
 [MemoryDiagnoser]
-[SimpleJob(warmupCount: 3, iterationCount: 10)]
+[SimpleJob(warmupCount: 3, iterationCount: 10, invocationCount: 2)]
 public class Contention
 {
     [Params(RateAlgorithm.Gcra, RateAlgorithm.TokenBucket, RateAlgorithm.SlidingWindow)]
