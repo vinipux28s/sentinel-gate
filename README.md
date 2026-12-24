@@ -57,7 +57,7 @@ var limiter = new RateLimiter(new RateLimitOptions
     Period = TimeSpan.FromSeconds(1),
     Burst = 3,
     ShardCount = 64,
-    MaxKeysPerShard = 256,
+    MaxKeysPerShard = 1024,
     IdleTimeout = TimeSpan.FromMinutes(2)
 }, TimeProvider.System);
 
@@ -76,11 +76,45 @@ RateLimitDecision decision = limiter.TryAcquire(ClientKey.FromIPv4(0xc0000201));
 
 Time comes from `TimeProvider.GetTimestamp()` and `GetElapsedTime()`. GCRA and the token bucket reduce `period / limit` to integer units to avoid drift at rates like 3/s. The token clock wraps modulo 2⁴⁸. Startup rejects an idle timeout that could make the elapsed credit ambiguous. The sliding counter approximates a rolling window and has no separate burst setting.
 
-**Memory and concurrency.** Each shard has a fixed array of 64-byte slots and preallocated bucket heads. Existing keys use lock-free pinning and CAS, including under contention. A shard-local writer lock serializes cold inserts, expiration and replacement. A writer must reserve an unpinned slot before reuse. An expiry scan runs when the oldest possible deadline has passed. Otherwise a clock hand gives recently hit entries a second chance. The default 64 × 256 table holds 16,384 identities. A crowded shard can evict a live key even if other shards have space. An evicted or expired key starts fresh, so size the table for the working set and allow enough idle time for normal refill.
+**Memory and concurrency.** Each shard has a fixed array of 64-byte slots and preallocated bucket heads. Existing keys use lock-free pinning and CAS, including under contention. A shard-local writer lock serializes cold inserts, expiration and replacement. A writer must reserve an unpinned slot before reuse. An expiry scan runs when the oldest possible deadline has passed. Otherwise a clock hand gives recently hit entries a second chance. The default 64 × 1,024 table holds 65,536 identities. A crowded shard can evict a live key even if other shards have space. An evicted or expired key starts fresh, so size the table for the working set and allow enough idle time for normal refill.
 
 **Circuit breaker.** A single 64-bit CAS word holds the phase, a generation tag and the phase-specific data. Each permit also carries the full 64-bit generation so old responses stay isolated after the tag wraps. In Closed, two bitmaps form a ring of up to 20 outcomes. The breaker opens when either the error percentage or slow-call percentage reaches its threshold after the minimum volume. After the cooldown, one CAS changes Open to HalfOpen and reserves the first probe. All configured probes must succeed quickly to close. A failed or slow probe reopens the circuit. A canceled probe returns its slot. Late completions from a prior generation are ignored. When using the breaker directly, complete or abandon each granted permit exactly once.
 
 ## Benchmarks
+
+### 0.2.0 capacity and performance
+
+BenchmarkDotNet 0.15.8 on an Intel Core i5-1235U with .NET 10.0.15, 24 December 2026. Each cell averages two run means. Hot-key results are elapsed batch time per operation across workers. Uniform traffic cycles through 4,096 IPs with separate fast and exhausted policies for the mixed case. All cases measured 0 B/op after warmup.
+
+| GCRA workload | 0.1.0 core | 0.2.0 candidate |
+| --- | ---: | ---: |
+| One key, 1 worker | 66.93 ns | 66.46 ns |
+| One key, 4 workers | 221.54 ns | 253.87 ns |
+| One key, 16 workers | 297.96 ns | 425.85 ns |
+| One key, 64 workers | 371.33 ns | 430.87 ns |
+| Uniform, admitted | 82.67 ns | 88.85 ns |
+| Uniform, 50% denied | 92.37 ns | 86.35 ns |
+| Uniform, denied | 83.86 ns | 95.32 ns |
+| Million new IPs, 16,384 slots | 134.30 ms | 196.05 ms |
+| Million new IPs, 65,536 slots | 178.15 ms | 214.70 ms |
+| Million new IPs, 131,072 slots | 195.55 ms | 290.95 ms |
+
+The resident tests use each version’s default. Churn fixes the same capacity in both builds. Even those identical workloads varied substantially on this shared laptop. The candidate was slower in several cases, but the timing variation prevents attributing the differences to capacity alone.
+
+#### Where does contention occur?
+
+We ran two passes with disposable copies of the baseline with one operation removed per copy. The order was baseline, pins, touch, decision, then the reverse. All ran the same preloaded single-key workload. The [per-run CSV](docs/benchmarks/Focused.csv) includes BenchmarkDotNet errors, standard deviations and allocations.
+
+| Diagnostic variant | 16 workers (ns/op) | 64 workers (ns/op) |
+| --- | ---: | ---: |
+| Baseline | 297.96 | 371.33 |
+| Skip resident pin and unpin | 307.47 | 293.72 |
+| Skip activity and second-chance updates | 341.53 | 411.30 |
+| Compute the decision without committing quota or retrying | 202.82 | 207.15 |
+
+Removing the quota commit and retry loop produced the largest reduction at both worker counts. These costs interact, so the differences cannot be added or attributed to individual CPU instructions. Each experiment broke a guarantee by allowing unsafe slot reuse, missing activity or skipping quota enforcement. Version 0.2.0 keeps pinning, exact activity timestamps and the full-width GCRA clock.
+
+### Historical 0.1.0 benchmarks
 
 Measured locally on 16 December 2026 (Europe/Sofia), with BenchmarkDotNet 0.15.8, .NET SDK 10.0.404, runtime 10.0.15, x64 RyuJIT and workstation GC. The host ran Fedora 45 on an Intel Core i5-1235U with 10 physical cores and 12 logical CPUs. These are process-local engine measurements. They exclude HTTP, TLS and application work.
 
@@ -189,11 +223,11 @@ Install the .NET 10 SDK. Run the benchmarks outside a debugger on an otherwise i
 dotnet restore
 dotnet build -c Release --no-restore
 dotnet test -c Release --no-build
-dotnet run -c Release --no-build --project benchmarks/Limiter.Benchmarks -- --filter '*'
-dotnet run -c Release --no-build --project benchmarks/Limiter.Benchmarks -- --profile
+dotnet run -c Release --no-build --project benchmarks/Limiter.Benchmarks -- --filter '*Focused*'
+dotnet run -c Release --no-build --project benchmarks/Limiter.Benchmarks -- --profile 65536
 ```
 
-Use `--filter '*HotPath*'` to select one group. Reports go to `BenchmarkDotNet.Artifacts/results`. Tests cover exact timing with a manual clock, rollover, allocations, 64 concurrent workers, live Kestrel streaming, cancellation, forwarded headers, fail-open behavior, isolation, server caps and SSE.
+The memory profile accepts 16384 (the historical default when omitted), 65536 or 131072. Use `--filter '*HotPath*'` to select one group. Reports go to `BenchmarkDotNet.Artifacts/results`. Tests cover exact timing with a manual clock, rollover, allocations, 64 concurrent workers, live Kestrel streaming, cancellation, forwarded headers, fail-open behavior, isolation, server caps and SSE.
 
 ## ADR 001 — Single-node CAS or Redis with Lua
 
@@ -204,6 +238,44 @@ Use `--filter '*HotPath*'` to select one group. Reports go to `BenchmarkDotNet.A
 **When to change.** A contractual global limit, coordinated tenant fairness or an unacceptable rate of active-key eviction would justify the network and operational cost of a shared store. An atomic Redis Lua script could update a key, apply expiry and return the fields of `RateLimitDecision` in one round trip. Use a consistent server-side time source for that design. `IRateLimiter` isolates the current policy boundary. A remote implementation should add a cancellation-aware async counterpart and adapt the gateway to await it. Blocking on Redis inside the synchronous hot path would waste Kestrel threads. This repository implements only the local design.
 
 ## Production deployment
+
+- **In-process** — Register one limiter per policy in a .NET service. Use application context such as an authenticated tenant ID when clients share an IP.
+- **Sidecar** — Put the proxy in front of a legacy or non-.NET upstream for process isolation. Restrict direct access to the upstream.
+- **Hybrid** — Shed bursts locally, then enforce a shared quota in a separate distributed store. Each replica maintains independent counters, so local admission alone cannot enforce a fleet-wide limit.
+
+The default in 0.2.0 is 64 shards × 1,024 slots (65,536 keys). Per limiter, preallocated slots and bucket heads total 4.25 MiB before object overhead, up from 1.0625 MiB. To retain the old sizing, set `MaxKeysPerShard = 256` with 64 shards. If you override only the shard count, the slots per shard still quadruple.
+
+Allow headroom above the number of distinct clients seen during the idle timeout. A full shard can evict a live key while others have space. Eviction or expiration resets quota. Every attempt, including a denial, renews activity. Sample `ActiveKeys` for telemetry only because it scans resident slots.
+
+### ASP.NET Core
+
+In a .NET 10 web project referencing Limiter.Core, this endpoint allows a burst of ten requests per IP and restores one permit every six seconds. Behind a reverse proxy, configure forwarded headers from trusted peers before reading the client IP.
+
+```csharp
+using Limiter.Core;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton(new RateLimiter(new RateLimitOptions
+{
+    Limit = 10,
+    Period = TimeSpan.FromMinutes(1)
+}));
+
+var app = builder.Build();
+app.MapGet("/", (HttpContext context, RateLimiter limiter) =>
+{
+    var ip = context.Connection.RemoteIpAddress;
+    if (ip is null) return Results.BadRequest();
+
+    var decision = limiter.TryAcquire(ClientKey.FromAddress(ip));
+    if (decision.IsAllowed) return Results.Ok();
+
+    context.Response.Headers.RetryAfter =
+        ((decision.RetryAfterMs + 999) / 1000).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+});
+app.Run();
+```
 
 ### Public sandbox
 
@@ -245,7 +317,7 @@ Settings bind once from the `Proxy` configuration section. Use environment varia
 | `MaxConnections` / `MaxRequestBodyBytes` | 256 / 8,388,608 | Per-origin connection cap and maximum upload size |
 | `Rate__Algorithm` | `Gcra` | Also `TokenBucket` or `SlidingWindow` |
 | `Rate__Limit` / `Rate__Period` / `Rate__Burst` | 10 / 1 s / 0 | 1–65,535 requests per 1 ms–1 day. Zero burst means use the rate limit. |
-| `Rate__ShardCount` / `Rate__MaxKeysPerShard` | 64 / 256 | Power of two up to 4,096 shards. At most 4,194,304 slots in total. |
+| `Rate__ShardCount` / `Rate__MaxKeysPerShard` | 64 / 1,024 | Power of two up to 4,096 shards. At most 4,194,304 slots in total. |
 | `Rate__IdleTimeout` | 2 min | Time since the last attempt, including rejections |
 | `Circuit__WindowSize` / `Circuit__MinimumCalls` | 20 / 10 | Outcome ring size and minimum completed sample |
 | `Circuit__ErrorPercent` / `Circuit__SlowPercent` | 50 / 50 | Independent trip thresholds, each 1–100 |
