@@ -67,8 +67,8 @@ public sealed record RateLimitOptions
     public int Burst { get; init; }
     /// <summary>Number of independent key tables. Must be a power of two through 4,096.</summary>
     public int ShardCount { get; init; } = 64;
-    /// <summary>Slots per table. Total slots across all tables cannot exceed 4,194,304.</summary>
-    public int MaxKeysPerShard { get; init; } = 256;
+    /// <summary>Slots per table (default 1,024). Total slots across all tables cannot exceed 4,194,304.</summary>
+    public int MaxKeysPerShard { get; init; } = 1024;
     /// <summary>Inactivity after which a key loses its quota history, at most seven days.</summary>
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromMinutes(2);
 
