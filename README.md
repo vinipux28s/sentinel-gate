@@ -82,37 +82,11 @@ Time comes from `TimeProvider.GetTimestamp()` and `GetElapsedTime()`. GCRA and t
 
 ## Benchmarks
 
-### 0.2.0 capacity and performance
+### 0.2.0 memory and allocations
 
-BenchmarkDotNet 0.15.8 on an Intel Core i5-1235U with .NET 10.0.15, 24 December 2026. Each cell averages two run means. Hot-key results are elapsed batch time per operation across workers. Uniform traffic cycles through 4,096 IPs with separate fast and exhausted policies for the mixed case. All cases measured 0 B/op after warmup.
+At the default capacity of 65,536 keys, slots and bucket heads use 4.25 MiB per limiter before object overhead. The memory profile measured 4.33 MiB of live managed memory for the process after two million distinct IPs. The second million calls allocated 0 B.
 
-| GCRA workload | 0.1.0 core | 0.2.0 candidate |
-| --- | ---: | ---: |
-| One key, 1 worker | 66.93 ns | 66.46 ns |
-| One key, 4 workers | 221.54 ns | 253.87 ns |
-| One key, 16 workers | 297.96 ns | 425.85 ns |
-| One key, 64 workers | 371.33 ns | 430.87 ns |
-| Uniform, admitted | 82.67 ns | 88.85 ns |
-| Uniform, 50% denied | 92.37 ns | 86.35 ns |
-| Uniform, denied | 83.86 ns | 95.32 ns |
-| Million new IPs, 16,384 slots | 134.30 ms | 196.05 ms |
-| Million new IPs, 65,536 slots | 178.15 ms | 214.70 ms |
-| Million new IPs, 131,072 slots | 195.55 ms | 290.95 ms |
-
-The resident tests use each version’s default. Churn fixes the same capacity in both builds. Even those identical workloads varied substantially on this shared laptop. The candidate was slower in several cases, but the timing variation prevents attributing the differences to capacity alone.
-
-#### Where does contention occur?
-
-We ran two passes with disposable copies of the baseline with one operation removed per copy. The order was baseline, pins, touch, decision, then the reverse. All ran the same preloaded single-key workload. The [per-run CSV](docs/benchmarks/Focused.csv) includes BenchmarkDotNet errors, standard deviations and allocations.
-
-| Diagnostic variant | 16 workers (ns/op) | 64 workers (ns/op) |
-| --- | ---: | ---: |
-| Baseline | 297.96 | 371.33 |
-| Skip resident pin and unpin | 307.47 | 293.72 |
-| Skip activity and second-chance updates | 341.53 | 411.30 |
-| Compute the decision without committing quota or retrying | 202.82 | 207.15 |
-
-Removing the quota commit and retry loop produced the largest reduction at both worker counts. These costs interact, so the differences cannot be added or attributed to individual CPU instructions. Each experiment broke a guarantee by allowing unsafe slot reuse, missing activity or skipping quota enforcement. Version 0.2.0 keeps pinning, exact activity timestamps and the full-width GCRA clock.
+BenchmarkDotNet measured **0 B/op** after warmup for GCRA with one hot key, uniform traffic with 0%, 50% or 100% denials, and churn at all three tested capacities.
 
 ### Historical 0.1.0 benchmarks
 
