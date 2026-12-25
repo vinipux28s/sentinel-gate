@@ -4,6 +4,7 @@
     <WarnOnPackingNonPackableProject>false</WarnOnPackingNonPackableProject>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Limiter.Tests" />
     <ProjectReference Include="../Limiter.Core/Limiter.Core.csproj" />
   </ItemGroup>
 </Project>

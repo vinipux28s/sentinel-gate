@@ -93,7 +93,10 @@ public sealed class Sandbox
         _birth = clock.GetTimestamp();
         _log = log;
         _gate = _config.CreateGate(clock, log);
+        ProbePathSelector = SelectProbePath;
     }
+
+    internal Func<PathString> ProbePathSelector { get; }
 
     private long Now => _clock.GetElapsedTime(_birth).Ticks;
     public DemoConfig Config { get { lock (_sync) return _config; } }

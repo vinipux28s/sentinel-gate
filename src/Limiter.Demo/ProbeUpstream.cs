@@ -47,7 +47,7 @@ public sealed class ProbeUpstream(ILogger<Sidecar> logger) : IHostedService, IAs
             context.Request.QueryString = QueryString.Empty;
             context.Request.Headers.Clear();
             context.Response.Headers.CacheControl = "no-store";
-            await _proxy!.ForwardAsync(context, gate, session.SelectProbePath);
+            await _proxy!.ForwardAsync(context, gate, session.ProbePathSelector);
         }
         finally { session.EndProbe(); }
     }

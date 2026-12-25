@@ -15,8 +15,15 @@ public readonly record struct Telemetry(
 public sealed class TrafficGate(
     IRateLimiter limiter, ICircuitBreaker breaker, int capacity, bool failOpen, ILogger logger)
 {
-    private readonly long[] _latencies = new long[512];
+    private readonly long[] _latencies = CreateLatencies();
     private long _allowed, _dropped, _circuitOpen, _failed, _internalErrors, _streamErrors, _samples;
+
+    private static long[] CreateLatencies()
+    {
+        var latencies = new long[512];
+        Array.Fill(latencies, -1L);
+        return latencies;
+    }
 
     public static TrafficGate Create(ProxySettings settings, TimeProvider clock, ILogger logger) =>
         new(new RateLimiter(settings.Rate, clock), new CircuitBreaker(settings.Circuit, clock),
@@ -54,8 +61,9 @@ public sealed class TrafficGate(
         if (failed) Interlocked.Increment(ref _failed);
         if (ttfb is { } elapsed)
         {
+            long ticks = Math.Max(0L, elapsed.Ticks);
             long i = Interlocked.Increment(ref _samples) - 1;
-            Volatile.Write(ref _latencies[i & (_latencies.Length - 1)], elapsed.Ticks);
+            Volatile.Write(ref _latencies[i & (_latencies.Length - 1)], ticks);
         }
         try
         {
@@ -86,9 +94,15 @@ public sealed class TrafficGate(
 
     public Telemetry Snapshot()
     {
-        int n = (int)Math.Min(_latencies.Length, Volatile.Read(ref _samples));
-        Span<long> sample = stackalloc long[n];
-        for (int i = 0; i < n; i++) sample[i] = Volatile.Read(ref _latencies[i]);
+        int bound = (int)Math.Min(_latencies.Length, Volatile.Read(ref _samples));
+        Span<long> buffer = stackalloc long[512];
+        int n = 0;
+        for (int i = 0; i < bound; i++)
+        {
+            long ticks = Volatile.Read(ref _latencies[i]);
+            if (ticks >= 0) buffer[n++] = ticks;
+        }
+        Span<long> sample = buffer[..n];
         sample.Sort();
         return new(Volatile.Read(ref _allowed), Volatile.Read(ref _dropped),
             Volatile.Read(ref _circuitOpen), Volatile.Read(ref _failed), Volatile.Read(ref _internalErrors),

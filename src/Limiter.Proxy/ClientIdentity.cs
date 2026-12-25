@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using Limiter.Core;
 using Microsoft.Extensions.Primitives;
 
 namespace Limiter.Proxy;
@@ -15,7 +16,26 @@ public sealed class ClientIdentity
     public IPAddress Resolve(IPAddress? remote, StringValues forwarded)
     {
         var peer = Normalize(remote ?? IPAddress.None);
-        if (!Trusted(peer)) return peer;
+        return Trusted(peer) ? WalkForwarded(peer, forwarded) : peer;
+    }
+
+    internal ClientKey ResolveKey(IPAddress? remote, StringValues forwarded, out IPAddress? resolved, out bool trustedPeer)
+    {
+        if (_trusted.Length == 0)
+        {
+            trustedPeer = false;
+            resolved = null;
+            return ClientKey.FromAddress(remote ?? IPAddress.None);
+        }
+
+        IPAddress peer = Normalize(remote ?? IPAddress.None);
+        trustedPeer = Trusted(peer);
+        resolved = trustedPeer ? WalkForwarded(peer, forwarded) : peer;
+        return ClientKey.FromAddress(resolved);
+    }
+
+    private IPAddress WalkForwarded(IPAddress peer, StringValues forwarded)
+    {
         IPAddress current = peer;
         int hops = 0;
         for (int i = forwarded.Count - 1; i >= 0; i--)
@@ -40,14 +60,71 @@ public sealed class ClientIdentity
         return current;
     }
 
-    internal string Scheme(HttpContext context)
+    internal string Scheme(HttpContext context, bool? peerTrusted = null)
     {
-        if (context.Connection.RemoteIpAddress is { } remote && Trusted(Normalize(remote)))
+        bool trusted = peerTrusted ?? (context.Connection.RemoteIpAddress is { } remote && Trusted(Normalize(remote)));
+        if (trusted)
         {
-            string? proto = context.Request.Headers["X-Forwarded-Proto"].LastOrDefault();
-            if (proto is "http" or "https") return proto;
+            StringValues forwarded = context.Request.Headers["X-Forwarded-Proto"];
+            for (int i = forwarded.Count - 1; i >= 0; i--)
+            {
+                ReadOnlySpan<char> value = forwarded[i].AsSpan();
+                while (true)
+                {
+                    int comma = value.LastIndexOf(',');
+                    ReadOnlySpan<char> proto = value[(comma + 1)..].Trim();
+                    if (!proto.IsEmpty)
+                    {
+                        if (proto.Equals("https", StringComparison.OrdinalIgnoreCase)) return "https";
+                        if (proto.Equals("http", StringComparison.OrdinalIgnoreCase)) return "http";
+                        return context.Request.Scheme;
+                    }
+                    if (comma < 0) break;
+                    value = value[..comma];
+                }
+            }
         }
         return context.Request.Scheme;
+    }
+
+    internal static string ForwardedHost(HttpRequest request, bool peerTrusted)
+    {
+        if (peerTrusted)
+        {
+            StringValues forwarded = request.Headers["X-Forwarded-Host"];
+            int count = forwarded.Count;
+            for (int i = 0; i < count; i++)
+            {
+                ReadOnlySpan<char> span = forwarded[i].AsSpan();
+                while (true)
+                {
+                    int comma = span.IndexOf(',');
+                    ReadOnlySpan<char> token = (comma < 0 ? span : span[..comma]).Trim();
+                    if (!token.IsEmpty)
+                        return ValidHostToken(token) ? token.ToString() : SanitizeHost(request.Headers.Host);
+                    if (comma < 0) break;
+                    span = span[(comma + 1)..];
+                }
+            }
+        }
+        return SanitizeHost(request.Headers.Host);
+    }
+
+    private static string SanitizeHost(StringValues hostHeader)
+    {
+        if (hostHeader.Count == 0) return string.Empty;
+        string? raw = hostHeader[0];
+        if (string.IsNullOrEmpty(raw)) return string.Empty;
+        ReadOnlySpan<char> trimmed = raw.AsSpan().Trim();
+        if (trimmed.IsEmpty || !ValidHostToken(trimmed)) return string.Empty;
+        return trimmed.Length == raw.Length ? raw : trimmed.ToString();
+    }
+
+    private static bool ValidHostToken(ReadOnlySpan<char> token)
+    {
+        foreach (char c in token)
+            if (c <= ' ' || c == '\x7f' || c == ',') return false;
+        return true;
     }
 
     private bool Trusted(IPAddress address)
@@ -57,7 +134,7 @@ public sealed class ClientIdentity
         return false;
     }
 
-    private static IPAddress Normalize(IPAddress address) =>
+    internal static IPAddress Normalize(IPAddress address) =>
         address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
     private static IPNetwork ParseNetwork(string text)

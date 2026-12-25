@@ -1,6 +1,6 @@
 # Sentinel Gate
 
-[Try the live sandbox](https://sentinel-gate.oleksandr-vinichenko.com/)
+[Try the live sandbox](https://sentinel-gate.oleksandr-vinichenko.com/) · [Version roadmap](docs/ROADMAP.md)
 
 A .NET 10 rate limiter and circuit breaker for streaming HTTP APIs. Run it beside your service, or use [Limiter.Core](src/Limiter.Core) on its own. A steady-state core decision allocates **0 B** in the [measured workloads](#benchmarks). HTTP forwarding, diagnostics and the browser demo allocate separately.
 
@@ -82,9 +82,9 @@ Time comes from `TimeProvider.GetTimestamp()` and `GetElapsedTime()`. GCRA and t
 
 ## Benchmarks
 
-### Limiter.Core 0.3.0
+### Limiter.Core 0.2.1
 
-Failed quota updates and breaker outcome updates reuse the value returned by compare-and-swap. The breaker compares elapsed ticks with its rounded deadline. The public API and exact idle expiration are unchanged, including renewal on denial. The package has no runtime dependencies.
+Monotonic clock reads clamp negative deltas to zero, breaker open deadlines cap at the 46-bit payload ceiling, contended quota retries re-check idle expiration when re-sampling the clock, and `null` arguments throw `ArgumentNullException`. Failed quota updates and breaker outcome updates reuse the value returned by compare-and-swap, and the breaker compares elapsed ticks directly with its rounded deadline. The public API and exact idle expiration are unchanged, including renewal on denial. The package has no runtime dependencies.
 
 [CI run 51628704501](https://github.com/vinipux28s/sentinel-gate/actions/runs/51628704501) compared v0.2.0 with `2370d46fa4115c35f21a840edbd4e4110e314dc7` on Ubuntu 24.04.5, .NET 10.0.16 and BenchmarkDotNet 0.15.8. Each runner had 4 vCPUs. The x64 host reported AMD EPYC 7763 64-Core Processor and ARM64 reported Neoverse-V3.
 
@@ -363,9 +363,9 @@ Settings bind once from the `Proxy` configuration section. Use environment varia
 - For each admission decision the proxy sets `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` on the response. Limit means immediate capacity. Reset is the number of seconds until full recovery if idle, rounded up.
 - Rate admission runs first. A 429 includes `Retry-After` in whole seconds rounded up. For upstream 429s, the proxy preserves numeric delays, converts HTTP dates to seconds relative to the upstream date when available, and defaults to one second for a missing or invalid delay. With capacity available, an open circuit or exhausted probe budget returns 503 and `X-Circuit-State: Open`. A circuit rejection consumes rate capacity.
 - A trusted peer's `X-Forwarded-For` list is traversed from right to left until the first untrusted address. A malformed trusted suffix falls back to the socket peer. The sidecar replaces forwarding headers and removes connection-specific fields. Keep [ASP.NET Core automatic forwarding](https://learn.microsoft.com/en-us/aspnet/core/host-and-deploy/proxy-load-balancer?view=aspnetcore-10.0) disabled so only one layer interprets the chain.
-- The proxy never follows redirects or shares a cookie jar. `ResponseHeadersRead` and a pooled buffer allow streaming uploads and responses. Time to first byte (TTFB) ends at the first response body read, or EOF for a bodyless reply. Headers alone cannot disguise a slow first token.
-- Upstream 5xx and transport failures before the first byte count against the breaker. Transport failures produce 502 and deadlines produce 504. A client cancellation releases the permit. Later stream errors abort the partial response and increment `streamErrors` without recording a second outcome. Requests are never replayed. A timing fault is logged and the missing latency sample is skipped. The proxy still records the upstream status and releases the permit if recording fails.
-- `GET /healthz` indicates local liveness. `GET /metrics` returns JSON with admissions, drops, circuit rejections, failures, policy errors, stream errors, breaker state, active keys and nearest-rank p50/p95/p99 TTFB in milliseconds over the last 512 samples. These operational endpoints bypass admission.
+- The proxy never follows redirects or shares a cookie jar. `ResponseHeadersRead` and a pooled buffer allow streaming uploads and responses. Time to first byte (TTFB) ends at the first response body read, or EOF for a bodyless reply, and excludes time spent waiting on the downstream client to upload a request body. Headers alone cannot disguise a slow first token, and a stalled client upload returns 408 and abandons its permit without tripping the circuit breaker.
+- Upstream 5xx and transport failures before the first byte count against the breaker. Transport failures produce 502 and upstream deadlines produce 504. A client cancellation or stalled request upload releases the permit. Later stream errors abort the partial response and increment `streamErrors` without recording a second outcome. Requests are never replayed. A timing fault is logged and the missing latency sample is skipped. The proxy still records the upstream status and releases the permit if recording fails.
+- `GET` and `HEAD /healthz` indicate local liveness. `GET` and `HEAD /metrics` return JSON (or headers on `HEAD`) with admissions, drops, circuit rejections, failures, policy errors, stream errors, breaker state, active keys and nearest-rank p50/p95/p99 TTFB in milliseconds over the last 512 samples. Unsupported methods on `/healthz` and `/metrics` return 405 locally without forwarding upstream. These operational endpoints bypass admission.
 
 ## Sandbox limits
 

@@ -92,12 +92,9 @@ internal sealed class KeyShard
                 {
                     if (slot.Key == key)
                     {
-                        // Only sample the clock once on a hit. Read the state first so
-                        // this timestamp can never predate the observed refill anchor.
-                        long state = Volatile.Read(ref slot.State);
-                        long now = owner.Now;
-                        if (now - Volatile.Read(ref slot.LastSeen) < _ttl)
-                            return owner.Decide(ref slot, state, now);
+                        if (owner.TryDecide(ref slot, out var decision))
+                            return decision;
+                        break;
                     }
                 }
                 finally { Interlocked.Decrement(ref slot.Pins); }
@@ -105,9 +102,16 @@ internal sealed class KeyShard
             index = Volatile.Read(ref slot.Next);
         }
 
-        ref KeySlot inserted = ref _slots[InsertOrPin(key, bucket, owner)];
-        try { return owner.Decide(ref inserted, Volatile.Read(ref inserted.State), owner.Now); }
-        finally { Interlocked.Decrement(ref inserted.Pins); }
+        while (true)
+        {
+            ref KeySlot inserted = ref _slots[InsertOrPin(key, bucket, owner)];
+            try
+            {
+                if (owner.TryDecide(ref inserted, out var decision))
+                    return decision;
+            }
+            finally { Interlocked.Decrement(ref inserted.Pins); }
+        }
     }
 
     private int InsertOrPin(ClientKey key, int bucket, RateLimiter owner)

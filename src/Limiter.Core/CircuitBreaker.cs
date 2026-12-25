@@ -94,6 +94,7 @@ public sealed class CircuitBreaker : ICircuitBreaker
     /// <summary>Creates a closed circuit using the supplied clock or the system clock.</summary>
     public CircuitBreaker(CircuitOptions options, TimeProvider? timeProvider = null)
     {
+        ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         _options = options;
         _clock = new(timeProvider ?? TimeProvider.System);
@@ -218,8 +219,9 @@ public sealed class CircuitBreaker : ICircuitBreaker
     private ulong Trip(ulong word)
     {
         ulong epoch = ((word & EpochMask) + (1UL << EpochShift)) & EpochMask;
-        long deadline = _clock.Ticks + _options.OpenDuration.Ticks;
-        ulong deadlineMs = (ulong)((deadline + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
+        ulong deadline = (ulong)_clock.Ticks + (ulong)_options.OpenDuration.Ticks;
+        ulong deadlineMs = Math.Min(PayloadMask,
+            (deadline + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
         return Open | epoch | deadlineMs;
     }
 

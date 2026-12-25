@@ -68,9 +68,9 @@ app.MapGet("/", (HttpContext context, RateLimiter limiter) =>
 app.Run();
 ```
 
-### Limiter.Core 0.3.0
+### Limiter.Core 0.2.1
 
-Failed quota updates and breaker outcome updates reuse the value returned by compare-and-swap. The breaker compares elapsed ticks with its rounded deadline. The public API and exact idle expiration are unchanged, including renewal on denial. The package has no runtime dependencies.
+Monotonic clock reads clamp negative deltas to zero, breaker open deadlines cap at the 46-bit payload ceiling, contended quota retries re-check idle expiration when re-sampling the clock, and `null` arguments throw `ArgumentNullException`. Failed quota updates and breaker outcome updates reuse the value returned by compare-and-swap, and the breaker compares elapsed ticks directly with its rounded deadline. The public API and exact idle expiration are unchanged, including renewal on denial. The package has no runtime dependencies.
 
 [CI run 51628704501](https://github.com/vinipux28s/sentinel-gate/actions/runs/51628704501) compared v0.2.0 with `2370d46fa4115c35f21a840edbd4e4110e314dc7` on Ubuntu 24.04.5, .NET 10.0.16 and BenchmarkDotNet 0.15.8. Each runner had 4 vCPUs. The x64 host reported AMD EPYC 7763 64-Core Processor and ARM64 reported Neoverse-V3.
 

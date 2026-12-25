@@ -15,6 +15,7 @@ public readonly record struct ClientKey(ulong High, ulong Low)
     /// <summary>Converts an IPv4 or IPv6 address to a key, ignoring the IPv6 scope ID.</summary>
     public static ClientKey FromAddress(IPAddress address)
     {
+        ArgumentNullException.ThrowIfNull(address);
         Span<byte> bytes = stackalloc byte[16];
         address.TryWriteBytes(bytes, out int length);
         return length == 4
@@ -97,5 +98,5 @@ public sealed record RateLimitOptions
 internal readonly struct MonotonicClock(TimeProvider provider)
 {
     private readonly long _origin = provider.GetTimestamp();
-    public long Ticks => provider.GetElapsedTime(_origin, provider.GetTimestamp()).Ticks;
+    public long Ticks => Math.Max(0L, provider.GetElapsedTime(_origin, provider.GetTimestamp()).Ticks);
 }

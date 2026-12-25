@@ -15,7 +15,7 @@ public static class DemoHost
 
     public static async Task<int> Main(string[] args)
     {
-        if (args is ["--healthcheck"]) return await ProxyHost.CheckHealthAsync();
+        if (args.Length > 0 && args[0] == "--healthcheck") return await ProxyHost.CheckHealthAsync(args);
         await using var app = Build(args);
         await app.RunAsync();
         return 0;
@@ -54,7 +54,7 @@ public static class DemoHost
         });
         app.UseDefaultFiles();
         app.UseStaticFiles();
-        app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
+        app.MapMethods("/healthz", ["GET", "HEAD"], () => Results.Ok(new { status = "ok" }));
         MapSamples(app);
         MapSandbox(app);
         return app;

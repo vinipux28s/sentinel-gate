@@ -12,17 +12,20 @@ public sealed class RateLimiter : IRateLimiter
     private readonly RateAlgorithm _algorithm;
     private readonly int _capacity;
     private readonly long _period;
+    private readonly long _idleTicks;
     private readonly long _scale;
     private readonly long _cost;
 
     /// <summary>Creates an empty per-key limiter using the supplied clock or the system clock.</summary>
     public RateLimiter(RateLimitOptions options, TimeProvider? timeProvider = null)
     {
+        ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         _clock = new(timeProvider ?? TimeProvider.System);
         _algorithm = options.Algorithm;
         _capacity = options.Capacity;
         _period = options.Period.Ticks;
+        _idleTicks = options.IdleTimeout.Ticks;
 
         // Represent period/limit exactly, even for e.g. three requests per second.
         long divisor = Gcd(_period, options.Limit);
@@ -38,7 +41,7 @@ public sealed class RateLimiter : IRateLimiter
         _shardBits = BitOperations.Log2((uint)options.ShardCount);
         _shards = new KeyShard[options.ShardCount];
         for (int i = 0; i < _shards.Length; i++)
-            _shards[i] = new(options.MaxKeysPerShard, options.IdleTimeout.Ticks);
+            _shards[i] = new(options.MaxKeysPerShard, _idleTicks);
     }
 
     /// <summary>Slots in use, including idle entries awaiting lazy reclamation.</summary>
@@ -72,27 +75,36 @@ public sealed class RateLimiter : IRateLimiter
         return shard.Acquire(key, hash >> _shardBits, this);
     }
 
-    internal RateLimitDecision Decide(ref KeySlot slot, long old, long now)
+    // Read state before sampling the clock so now never predates the observed refill anchor.
+    // Re-check expiration whenever a contended retry re-samples the clock.
+    internal bool TryDecide(ref KeySlot slot, out RateLimitDecision decision)
     {
-        while (true)
+        long old = Volatile.Read(ref slot.State);
+        long now = _clock.Ticks;
+        while (now - Volatile.Read(ref slot.LastSeen) < _idleTicks)
         {
             long next;
-            var decision = _algorithm switch
+            decision = _algorithm switch
             {
                 RateAlgorithm.Gcra => Gcra(old, now, out next),
                 RateAlgorithm.TokenBucket => TokenBucket(old, now, out next),
                 _ => SlidingWindow(old, now, out next)
             };
-            long observed = decision.IsAllowed ? Interlocked.CompareExchange(ref slot.State, next, old) : old;
+            long observed = decision.IsAllowed
+                ? Interlocked.CompareExchange(ref slot.State, next, old)
+                : Volatile.Read(ref slot.State);
             if (observed == old)
             {
                 slot.Touch(now);
-                return decision;
+                return true;
             }
 
             old = observed;
             now = _clock.Ticks;
         }
+
+        decision = default;
+        return false;
     }
 
     internal long Now => _clock.Ticks;

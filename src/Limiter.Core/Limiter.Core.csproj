@@ -2,8 +2,8 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>Limiter.Core</PackageId>
-    <PackageVersion>0.3.0</PackageVersion>
-    <PackageReleaseNotes>Reuse failed compare-and-swap results in quota and breaker updates. Simplify open deadline checks. No public API changes or runtime dependencies. Exact idle expiration still includes denied attempts.</PackageReleaseNotes>
+    <PackageVersion>0.2.1</PackageVersion>
+    <PackageReleaseNotes>Clamp monotonic elapsed ticks, cap 46-bit breaker open deadlines, re-check key idle expiration across contended CAS retries, and throw ArgumentNullException on null arguments. Reuse failed compare-and-swap observations in quota and breaker updates. No breaking public API changes or runtime dependencies.</PackageReleaseNotes>
     <Authors>vinipux28</Authors>
     <Description>Bounded per-key rate limiting and a circuit breaker for .NET 10 with no runtime package dependencies.</Description>
     <PackageTags>rate-limiting;gcra;token-bucket;sliding-window;circuit-breaker</PackageTags>
