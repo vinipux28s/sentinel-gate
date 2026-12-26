@@ -23,14 +23,17 @@ public class Zipf
         for (int i = 0; i < cumulative.Length; i++)
             cumulative[i] = sum += 1.0 / (i + 1);
         var random = new Random(73);
+        int deniedCount = Size * DeniedPercent / 100;
         for (int i = 0; i < Size; i++)
         {
             int rank = Array.BinarySearch(cumulative, random.NextDouble() * sum);
             var key = ClientKey.FromIPv4((uint)(rank < 0 ? ~rank : rank));
-            var limiter = i % 2 * 50 < DeniedPercent ? slow : fast;
+            var limiter = i < deniedCount ? slow : fast;
             limiter.TryAcquire(key);
             _trace[i] = (limiter, key);
         }
+        // Shuffle allow/deny positions so loop branch predictors cannot lock onto an i % 2 pattern.
+        random.Shuffle(_trace);
     }
 
     [Benchmark(OperationsPerInvoke = Size)]
@@ -40,6 +43,82 @@ public class Zipf
         foreach (var request in _trace)
             if (!request.Limiter.TryAcquire(request.Key).IsAllowed) denied++;
         if (denied != Size * DeniedPercent / 100) throw new InvalidOperationException("Unexpected Zipf mix.");
+    }
+}
+
+[MemoryDiagnoser]
+[SimpleJob(warmupCount: 3, iterationCount: 10)]
+public class MidBurst
+{
+    // 3 requests/sec (10,000,000 / 3 ticks per permit) with Burst = 8.
+    // Stepping [3,333,333, 3,333,333, 3,333,334] sums to 10,000,000 ticks every 3 calls
+    // (zero cumulative drift across unlimited invocations) while keeping active fractional
+    // credit/debt (0 < debt < tolerance, Remaining strictly 3 or 4).
+    private readonly ClientKey _key = ClientKey.FromIPv4(0xc0000201);
+    private SteppingClock _clock = null!;
+    private RateLimiter _gcra = null!;
+    private RateLimiter _bucket = null!;
+
+    private sealed class SteppingClock : TimeProvider
+    {
+        private long _ticks;
+        private int _phase;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+
+        public void StepExactThirdSecond()
+        {
+            if (++_phase == 3)
+            {
+                _phase = 0;
+                _ticks += 3_333_334;
+            }
+            else
+            {
+                _ticks += 3_333_333;
+            }
+        }
+    }
+
+    [GlobalSetup]
+    public void Setup()
+    {
+        _clock = new SteppingClock();
+        var options = new RateLimitOptions
+        {
+            Limit = 3,
+            Period = TimeSpan.FromSeconds(1),
+            Burst = 8,
+            IdleTimeout = TimeSpan.FromDays(7)
+        };
+        _gcra = new(options, _clock);
+        _bucket = new(options with { Algorithm = RateAlgorithm.TokenBucket }, _clock);
+        // Spend half the burst so every paced call operates mid-burst with fractional state.
+        for (int i = 0; i < 4; i++)
+        {
+            _gcra.TryAcquire(_key);
+            _bucket.TryAcquire(_key);
+        }
+    }
+
+    [Benchmark]
+    public int GcraPartialDebt()
+    {
+        _clock.StepExactThirdSecond();
+        var decision = _gcra.TryAcquire(_key);
+        if (!decision.IsAllowed || decision.Remaining is < 3 or > 5)
+            throw new InvalidOperationException($"Expected mid-burst GCRA state, got Remaining={decision.Remaining}.");
+        return decision.Remaining;
+    }
+
+    [Benchmark]
+    public int TokenBucketFractionalCarry()
+    {
+        _clock.StepExactThirdSecond();
+        var decision = _bucket.TryAcquire(_key);
+        if (!decision.IsAllowed || decision.Remaining is < 3 or > 5)
+            throw new InvalidOperationException($"Expected mid-burst TokenBucket state, got Remaining={decision.Remaining}.");
+        return decision.Remaining;
     }
 }
 
@@ -81,18 +160,32 @@ public class ReturningClients
 
     internal static void Report()
     {
-        Console.WriteLine("capacity,return_hit_fraction,active_evictions,quota_resets,requests_per_second");
+        Console.WriteLine("capacity,return_hit_fraction,active_evictions,quota_resets,median_rps,min_rps,max_rps");
         foreach (int capacity in new[] { 16384, 65536 })
         {
             var workload = new ReturningClients { Capacity = capacity };
-            workload.Setup();
-            workload.Replay();
-            workload.Setup();
-            long start = System.Diagnostics.Stopwatch.GetTimestamp();
-            int resets = workload.Replay();
-            double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalSeconds;
-            int evictions = Clients + Pairs + resets - workload._limiter.ResidentKeys;
-            Console.WriteLine(FormattableString.Invariant($"{capacity},{1.0 - (double)resets / Pairs:F6},{evictions},{resets},{2 * Pairs / elapsed:F0}"));
+            for (int warmup = 0; warmup < 3; warmup++)
+            {
+                workload.Setup();
+                workload.Replay();
+            }
+
+            var samples = new double[7];
+            int resets = 0;
+            int evictions = 0;
+            for (int run = 0; run < samples.Length; run++)
+            {
+                workload.Setup();
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                resets = workload.Replay();
+                double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalSeconds;
+                evictions = Clients + Pairs + resets - workload._limiter.ResidentKeys;
+                samples[run] = 2 * Pairs / elapsed;
+            }
+            Array.Sort(samples);
+            double median = samples[samples.Length / 2];
+            Console.WriteLine(FormattableString.Invariant(
+                $"{capacity},{1.0 - (double)resets / Pairs:F6},{evictions},{resets},{median:F0},{samples[0]:F0},{samples[^1]:F0}"));
         }
     }
 }

@@ -1,15 +1,23 @@
 name: Performance audit
 on:
   push:
-    branches: ["bench/**"]
+    branches: ["bench/**", "benchmark/**"]
   workflow_dispatch:
     inputs:
+      baseline:
+        description: Baseline git tag or commit SHA
+        required: false
+        default: "v0.2.0"
+        type: string
       filter:
         description: Optional BenchmarkDotNet glob for paired cases
         required: false
         type: string
 permissions:
   contents: read
+concurrency:
+  group: bench-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   audit:
     strategy:
@@ -17,17 +25,19 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 29
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
       - name: Alternate baseline and candidate
         env:
+          BASELINE_REF: ${{ inputs.baseline }}
           FILTER: ${{ inputs.filter }}
         run: bash benchmarks/audit.sh
       - uses: actions/upload-artifact@v4
@@ -35,3 +45,4 @@ jobs:
         with:
           name: audit-${{ matrix.runner }}
           path: artifacts/audit
+          if-no-files-found: error

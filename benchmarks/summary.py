@@ -10,7 +10,7 @@ root = Path(sys.argv[1])
 
 def nanoseconds(value):
     number, unit = value.split()
-    return float(number.replace(",", "")) * {"ns": 1, "μs": 1000, "µs": 1000, "ms": 1e6}[unit]
+    return float(number.replace(",", "")) * {"ns": 1, "μs": 1000, "µs": 1000, "ms": 1e6, "s": 1e9}[unit]
 
 
 def read(run):
@@ -21,7 +21,7 @@ def read(run):
             for row in csv.DictReader(file):
                 params = " ".join(f"{p}={row[p]}" for p in
                                   ("Algorithm", "Threads", "Uniform", "Denied", "DeniedPercent", "Capacity", "Keys")
-                                  if p in row)
+                                  if p in row and row[p] != "")
                 name = f"{suite}.{row['Method']} {params}".strip()
                 if name in rows:
                     raise ValueError(f"duplicate {name}")
@@ -31,39 +31,76 @@ def read(run):
     return rows
 
 
+def is_limiter_core_case(name):
+    if name.startswith(("HotPath.Framework", "HotPath.Locked")):
+        return False
+    if name.startswith("EcosystemRate."):
+        return name.startswith("EcosystemRate.LimiterCore")
+    if name.startswith("EcosystemBreaker."):
+        return name.startswith("EcosystemBreaker.LimiterCore")
+    if name.startswith("BreakerContention."):
+        return name.startswith("BreakerContention.Limiter")
+    if name.startswith("PartitionedContention."):
+        return name.startswith("PartitionedContention.LimiterCore")
+    return True
+
+
 runs = [read(f"{side}{n}") for side in ("baseline", "candidate") for n in (1, 2)]
 if any(run.keys() != runs[0].keys() for run in runs):
     raise ValueError("unpaired measurements")
-if not os.getenv("FILTER") and len(runs[0]) != 42:
-    raise ValueError("incomplete paired suites")
+if not os.getenv("FILTER") and len(runs[0]) != 45:
+    raise ValueError(f"incomplete paired suites: expected 45, got {len(runs[0])}")
 
-print("## Paired performance audit\n")
-print("Values are mean ns/op across two runs. ± shows the larger individual BenchmarkDotNet error, "
-      "not a pooled confidence interval. Negative deltas are faster.\n")
-print("| Case | v0.2.0 | HEAD | Δ | B/op baseline → HEAD |")
-print("|---|---:|---:|---:|---:|")
+print("## Paired performance audit (v0.2.0 → v0.2.1 / HEAD)\n")
+print("Values are mean ns/op across two interleaved A-B-A-B runs. ± shows the larger individual "
+      "BenchmarkDotNet 99.9% CI half-width. Negative deltas are faster.\n")
+print("| Case | v0.2.0 (R1 / R2) | v0.2.1 HEAD (R1 / R2) | Mean v0.2.0 → HEAD | Δ | B/op |")
+print("|---|---:|---:|---:|---:|---:|")
 failures = []
 for name in runs[0]:
     a, b, c, d = [run[name] for run in runs]
     old, new = mean([a[0], b[0]]), mean([c[0], d[0]])
     allocated = ["/".join(sorted({x[2], y[2]})) for x, y in ((a, b), (c, d))]
-    if not name.startswith(("HotPath.Framework", "HotPath.Locked")) and allocated[1] != "0 B":
+    if is_limiter_core_case(name) and allocated[1] != "0 B":
         failures.append(name)
-    print(f"| {name} | {old:.2f} ± {max(a[1], b[1]):.2f} | {new:.2f} ± {max(c[1], d[1]):.2f} "
-          f"| {(new / old - 1):+.1%} | {' → '.join(allocated)} |")
+    print(f"| {name} | {a[0]:.2f} / {b[0]:.2f} | {c[0]:.2f} / {d[0]:.2f} | "
+          f"{old:.2f} ± {max(a[1], b[1]):.2f} → {new:.2f} ± {max(c[1], d[1]):.2f} | "
+          f"{(new / old - 1):+.1%} | {' → '.join(allocated)} |")
 
-print("\n### Candidate workloads\n\n| Case | ns/op ± error | Allocated |\n|---|---:|---:|")
-for name, (value, error, allocated) in read("workloads").items():
-    print(f"| {name} | {value:.2f} ± {error:.2f} | {allocated} |")
-    if allocated != "0 B":
-        failures.append(name)
-print("\nReturning clients with frozen time and one permit per client\n\n```csv")
-print((root / "returning.csv").read_text().strip())
-print("```\n\n### HTTP\n\n| Mode | RPS | P50 ms | P95 ms | P99 ms |\n|---|---:|---:|---:|---:|")
-for path in sorted((root / "http").glob("*.json")):
-    metrics = json.loads(path.read_text())["metrics"]
-    latency = metrics["latency_ms"]
-    print(f"| {path.stem} | {metrics['requests_per_sec']:.0f} | {latency['p50']} | "
-          f"{latency['p95']} | {latency['p99']} |")
+if (root / "ecosystem" / "results").is_dir():
+    print("\n### Ecosystem comparison (.NET 10 libraries vs Limiter.Core v0.2.1)\n")
+    print("| Case | Mean ns/op ± error | Allocated |")
+    print("|---|---:|---:|")
+    for name, (value, error, allocated) in read("ecosystem").items():
+        print(f"| {name} | {value:.2f} ± {error:.2f} | {allocated} |")
+        if is_limiter_core_case(name) and allocated != "0 B":
+            failures.append(name)
+
+if (root / "workloads" / "results").is_dir():
+    print("\n### Candidate workloads\n\n| Case | ns/op ± error | Allocated |\n|---|---:|---:|")
+    for name, (value, error, allocated) in read("workloads").items():
+        print(f"| {name} | {value:.2f} ± {error:.2f} | {allocated} |")
+        if is_limiter_core_case(name) and allocated != "0 B":
+            failures.append(name)
+
+if (root / "returning.csv").is_file():
+    print("\nReturning clients with frozen time and one permit per client\n\n```csv")
+    print((root / "returning.csv").read_text().strip())
+    print("```")
+
+if (root / "ecosystem-churn.csv").is_file():
+    print("\nHigh-cardinality unique-IP churn & retained heap\n\n```csv")
+    print((root / "ecosystem-churn.csv").read_text().strip())
+    print("```")
+
+if (root / "http").is_dir():
+    print("\n### HTTP (Kestrel, Limiter.Proxy v0.2.0 & v0.2.1, and Microsoft YARP 2.3.0)\n")
+    print("| Mode | RPS | P50 ms | P95 ms | P99 ms |\n|---|---:|---:|---:|---:|")
+    for path in sorted((root / "http").glob("*.json")):
+        metrics = json.loads(path.read_text())["metrics"]
+        latency = metrics["latency_ms"]
+        print(f"| {path.stem} | {metrics['requests_per_sec']:.0f} | {latency['p50']} | "
+              f"{latency['p95']} | {latency['p99']} |")
+
 if failures:
     sys.exit(f"Allocation regressions: {failures}")

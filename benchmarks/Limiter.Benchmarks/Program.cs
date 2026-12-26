@@ -8,6 +8,8 @@ if (Environment.ProcessorCount < 2) Console.Error.WriteLine("Warning: contention
 
 if (args is ["--returns"])
     ReturningClients.Report();
+else if (args is ["--ecosystem-churn"])
+    EcosystemChurn.Report();
 else if (args is ["--profile"])
     MemoryProfile.Run();
 else if (args is ["--profile", var capacity])

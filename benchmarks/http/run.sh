@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=${1:-artifacts/http}
+base_dir=${BASELINE_DIR:-}
 mkdir -p "$out"
 tmp=$(mktemp -d)
 proxy=
@@ -10,7 +11,7 @@ cleanup() {
     for pid in "$proxy" "$server"; do
         if [[ $pid ]] && kill -0 "$pid" 2>/dev/null; then
             kill "$pid"
-            wait "$pid"
+            wait "$pid" 2>/dev/null || true
         fi
     done
     rm -rf "$tmp"
@@ -26,6 +27,9 @@ echo "$hash  $tmp/oha" | sha256sum -c -
 chmod +x "$tmp/oha"
 dotnet build benchmarks/http -c Release -warnaserror
 dotnet build src/Limiter.Proxy -c Release -warnaserror
+if [[ -n "$base_dir" && -d "$base_dir/src/Limiter.Proxy" ]]; then
+    (cd "$base_dir" && dotnet build src/Limiter.Proxy -c Release -warnaserror)
+fi
 load=()
 host=()
 if (( $(nproc) >= 2 )); then
@@ -49,7 +53,7 @@ measure() {
         local rate=()
         if [[ $test == fixed ]]; then rate=(-q "${QPS:-1000}" --latency-correction); fi
         file="$out/$mode-$test.json"
-        "${load[@]}" "$tmp/oha" --no-tui --output-format json -c 32 -w -z "${DURATION:-8s}" "${rate[@]}" "$url" >"$file"
+        "${load[@]}" "$tmp/oha" --no-tui --output-format json -c 32 -w -z "${DURATION:-6s}" "${rate[@]}" "$url" >"$file"
         jq -e --arg code "$status" '(.errorDistribution == {}) and (.statusCodeDistribution | keys == [$code]) and (.metrics.latency_ms.p99 != null)' "$file" >/dev/null
         jq -r --arg label "$mode-$test" '[$label,.metrics.requests_per_sec, (.metrics.latency_ms | .p50,.p95,.p99)] | @tsv' "$file"
     done
@@ -59,6 +63,24 @@ server=$!
 ready "$server" "$up/"
 measure direct "$up/" 200
 measure inproc "$up/limited" 200
+measure inproc-aspnet "$up/limited-aspnet" 200
+
+if [[ -n "$base_dir" && -f "$base_dir/src/Limiter.Proxy/bin/Release/net10.0/Limiter.Proxy.dll" ]]; then
+    for mode in admitted denied; do
+        limit=65535 period=00:00:00.001 status=200
+        if [[ $mode == denied ]]; then limit=1 period=01:00:00 status=429; fi
+        Proxy__Upstream=$up Proxy__Rate__Limit=$limit Proxy__Rate__Period=$period \
+            "${host[@]}" dotnet "$base_dir/src/Limiter.Proxy/bin/Release/net10.0/Limiter.Proxy.dll" --urls "$gate" &
+        proxy=$!
+        ready "$proxy" "$gate/healthz"
+        curl -fsS "$gate/" >/dev/null || true
+        measure "${mode}-v020" "$gate/" "$status"
+        kill "$proxy"
+        wait "$proxy" 2>/dev/null || true
+        proxy=
+    done
+fi
+
 for mode in admitted denied; do
     limit=65535 period=00:00:00.001 status=200
     if [[ $mode == denied ]]; then limit=1 period=01:00:00 status=429; fi
@@ -66,9 +88,23 @@ for mode in admitted denied; do
         "${host[@]}" dotnet src/Limiter.Proxy/bin/Release/net10.0/Limiter.Proxy.dll --urls "$gate" &
     proxy=$!
     ready "$proxy" "$gate/healthz"
-    curl -fsS "$gate/" >/dev/null
+    curl -fsS "$gate/" >/dev/null || true
     measure "$mode" "$gate/" "$status"
     kill "$proxy"
-    wait "$proxy"
+    wait "$proxy" 2>/dev/null || true
+    proxy=
+done
+
+for mode in admitted denied; do
+    limit=65535 period=00:00:00.001 status=200
+    if [[ $mode == denied ]]; then limit=1 period=01:00:00 status=429; fi
+    YARP_UPSTREAM=$up YARP_LIMIT=$limit YARP_PERIOD=$period \
+        "${host[@]}" dotnet benchmarks/http/bin/Release/net10.0/Upstream.dll --urls "$gate" &
+    proxy=$!
+    ready "$proxy" "$gate/healthz"
+    curl -fsS "$gate/" >/dev/null || true
+    measure "yarp-${mode}" "$gate/" "$status"
+    kill "$proxy"
+    wait "$proxy" 2>/dev/null || true
     proxy=
 done
