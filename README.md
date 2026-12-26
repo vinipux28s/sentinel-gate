@@ -82,65 +82,121 @@ Time comes from `TimeProvider.GetTimestamp()` and `GetElapsedTime()`. GCRA and t
 
 ## Benchmarks
 
-### Limiter.Core 0.2.1
+### Limiter.Core 0.2.1 & .NET ecosystem comparison
 
-Monotonic clock reads clamp negative deltas to zero, breaker open deadlines cap at the 46-bit payload ceiling, contended quota retries re-check idle expiration when re-sampling the clock, and `null` arguments throw `ArgumentNullException`. Failed quota updates and breaker outcome updates reuse the value returned by compare-and-swap, and the breaker compares elapsed ticks directly with its rounded deadline. The public API and exact idle expiration are unchanged, including renewal on denial. The package has no runtime dependencies.
+Monotonic clock reads clamp negative deltas to zero, breaker open deadlines cap at the 46-bit payload ceiling, contended quota retries re-check idle expiration when re-sampling the clock, and `null` arguments throw `ArgumentNullException`. Failed quota updates and breaker outcome updates reuse the value returned by compare-and-swap, and the breaker compares elapsed ticks directly with its rounded deadline. In `Limiter.Proxy` 0.2.1, streamed request-body wait time is isolated from upstream TTFB so slow uploads cannot trip the shared breaker, timeout sources use the injected `TimeProvider` without token reuse races, and `StringValues` header boxing is removed. `Limiter.Core` has no runtime dependencies and its public API is unchanged from 0.2.0.
 
-[CI run 51628704501](https://github.com/vinipux28s/sentinel-gate/actions/runs/51628704501) compared v0.2.0 with `2370d46fa4115c35f21a840edbd4e4110e314dc7` on Ubuntu 24.04.5, .NET 10.0.16 and BenchmarkDotNet 0.15.8. Each runner had 4 vCPUs. The x64 host reported AMD EPYC 7763 64-Core Processor and ARM64 reported Neoverse-V3.
+[GitHub Actions run 51925171761](https://github.com/vinipux28s/sentinel-gate/actions/runs/51925171761) measured `v0.2.0` (`d953a34`), `v0.2.1` (`07d1318`, harness commit `171cd4e`), and standard .NET 10 rate-limiting, resilience, and reverse-proxy packages on Ubuntu 24.04 with .NET SDK 10.0.405, runtime 10.0.16, BenchmarkDotNet 0.15.8, and `oha` 1.17.0. Each runner had 4 vCPUs: **Intel Xeon 6975P-C** (`x86-64-v4`, 2 cores × 2 SMT threads) on x64 and **ARM Neoverse-N2** (`armv8.0-a`, 4 physical cores) on ARM64. [Full paired tables, raw confidence intervals, and methodology notes](docs/benchmarks/0.2.1/).
 
-#### Core decisions
+#### Paired progression (`v0.2.0 → v0.2.1`)
 
-Mean ns/op across two runs per build. Each cell shows v0.2.0 → candidate. The contention rows divide batch time by operations across 16 workers sharing one key.
+Mean ns/op across two interleaved `A-B-A-B` launches on the same VM (`baseline1 → candidate1 → baseline2 → candidate2`). All `Limiter.Core` rows allocated **0 B/op** on both architectures.
 
-| Workload | x64 | ARM64 |
-|---|---:|---:|
-| GCRA admit | 55.30 → 55.98 | 59.08 → 62.16 |
-| GCRA deny | 53.89 → 54.06 | 56.55 → 53.32 |
-| Token bucket admit | 57.85 → 58.25 | 68.36 → 62.80 |
-| Token bucket deny | 58.01 → 58.09 | 67.30 → 56.08 |
-| Sliding window admit | 56.23 → 62.93 | 61.89 → 61.36 |
-| Sliding window deny | 53.44 → 53.03 | 56.16 → 54.84 |
-| GCRA, 16 workers | 131.47 → 131.05 | 313.82 → 260.25 |
-| Token bucket, 16 workers | 135.38 → 143.73 | 312.55 → 299.39 |
-| Sliding window, 16 workers | 151.65 → 141.70 | 295.84 → 299.28 |
-| Breaker admit and record | 9.42 → 9.20 | 17.17 → 17.31 |
-| Breaker reject open | 38.63 → 36.67 | 38.03 → 35.86 |
+| Workload | x64 (`v0.2.0 → v0.2.1`) | ARM64 (`v0.2.0 → v0.2.1`) | Alloc |
+|---|---:|---:|---:|
+| GCRA admit (`HotPath`) | 55.26 → 54.75 ns | 59.47 → 61.01 ns | 0 B |
+| GCRA deny (`HotPath`) | 61.97 → 54.20 ns | 56.17 → 57.10 ns | 0 B |
+| Token bucket admit (`HotPath`) | 59.00 → 58.87 ns | 62.18 → 63.37 ns | 0 B |
+| Token bucket deny (`HotPath`) | 59.03 → 58.95 ns | 58.92 → 58.66 ns | 0 B |
+| Sliding window admit (`HotPath`) | 66.30 → 60.23 ns | 60.76 → 63.29 ns | 0 B |
+| Sliding window deny (`HotPath`) | 52.98 → 52.09 ns | 56.47 → 57.38 ns | 0 B |
+| Mid-burst GCRA (`3/s`, `Burst=8`, partial debt) | 24.02 → 23.41 ns | 27.93 → 26.73 ns | 0 B |
+| Mid-burst token bucket (`3/s`, fractional carry) | 23.93 → 23.81 ns | 29.66 → 29.95 ns | 0 B |
+| GCRA, 16 workers, 4,096 uniform keys | 37.97 → 36.17 ns | 51.35 → 45.97 ns | 0 B |
+| Token bucket, 16 workers, 4,096 uniform keys | 38.78 → 36.99 ns | 52.91 → 48.53 ns | 0 B |
+| Sliding window, 16 workers, 4,096 uniform keys | 37.60 → 39.91 ns | 49.75 → 52.31 ns | 0 B |
+| GCRA, 16 workers, 1 hot key | 196.50 → 217.79 ns | 315.03 → 270.51 ns | 0 B |
+| Token bucket, 16 workers, 1 hot key | 205.48 → 226.60 ns | 308.94 → 246.98 ns | 0 B |
+| Breaker admit + record (constant TTFB) | 10.65 → 10.64 ns | 15.64 → 15.96 ns | 0 B |
+| Breaker admit + live TTFB timestamps + record | 60.78 → 60.99 ns | 78.38 → 78.52 ns | 0 B |
+| Breaker reject open (monotonic deadline check) | 32.02 → 30.45 ns | 36.91 → 35.15 ns | 0 B |
 
-These cases measured **0 B/op**. The .NET token bucket measured 40 B/op on denial. It handles a preselected bucket without the keyed lookup.
+Open rejection improved by `4.8%–4.9%` across all four rounds on both runners. `MidBurst` exercises fractional arithmetic (`0 < debt < tolerance` and non-zero 48-bit remainder carry) with a manual clock, isolating engine arithmetic from OS `clock_gettime` overhead (~35–63 ns). Under 16-thread single-key contention (`4.25×` oversubscribed on 4 vCPUs), ARM64 improved by `14.1%–20.1%` from CAS observation reuse, whereas x64 (2 physical cores with SMT) added ~10–11% on single-key retry loops due to the contended `LastSeen` expiration recheck; 4,096-key uniform contention stayed within the measurement noise band on both hosts.
 
-ARM64 GCRA admission averaged 5.2% slower without contention and 17.1% faster with 16 workers. Candidate admission varied by 6.13 ns between runs. On x64 the 16-worker GCRA difference was only −0.3%. Open rejection reads a monotonic clock to check the recovery deadline. A normal closed outcome below the trip threshold skips that read. The timings include the whole operation and cannot isolate clock latency.
+#### Rate-limiting libraries (.NET 10 head-to-head)
+
+Measured on the same runners with per-target `[GlobalSetup]` isolation so background replenishment timers never run during other benchmarks. `Limiter.Core` (`v0.2.1`), `PartitionedRateLimiter<ClientKey>` (`System.Threading.RateLimiting` 10.0.16), `Polly.RateLimiting` 8.9.1 (`ResiliencePipeline<bool>` + `ResilienceContextPool.Shared` + `ExecuteOutcomeAsync`), and `AspNetCoreRateLimit` 5.0.0 (`IpRateLimitProcessor` + `MemoryCache`) perform keyed per-client lookups; `TokenBucketRateLimiter` (single bucket) omits key lookup, and `LockedDictionary` has one global lock and no eviction.
+
+| Library / Strategy | Path | x64 Mean | ARM64 Mean | Allocated |
+|---|---|---:|---:|---:|
+| **Limiter.Core 0.2.1 (`Gcra`)** | Admit / Deny | **60.15 / 53.91 ns** | **59.82 / 56.36 ns** | **0 / 0 B** |
+| **Limiter.Core 0.2.1 (`TokenBucket`)** | Admit / Deny | **58.73 / 58.68 ns** | **62.86 / 57.86 ns** | **0 / 0 B** |
+| **Limiter.Core 0.2.1 (`SlidingWindow`)** | Admit / Deny | **60.51 / 51.79 ns** | **62.79 / 57.58 ns** | **0 / 0 B** |
+| `.NET PartitionedRateLimiter` (TokenBucket) | Admit / Deny | 56.18 / 57.85 ns | 82.68 / 90.28 ns | 128 / 168 B |
+| `.NET PartitionedRateLimiter` (SlidingWindow) | Admit / Deny | 63.67 / 65.61 ns | 94.39 / 93.99 ns | 192 / 192 B |
+| `Polly.RateLimiting` 8.9.1 (keyed pipeline) | Admit / Deny | 135.56 / 69,126.31 ns | 445.18 / 83,990.60 ns | 160 / 37,877 B |
+| `AspNetCoreRateLimit` 5.0.0 (`MemoryCache`) | Admit / Deny | 1,136.31 / 1,157.80 ns | 1,527.69 / 1,537.77 ns | 1,016 / 1,024 B |
+| `.NET TokenBucketRateLimiter` (unkeyed single) | Admit / Deny | 18.83 / 22.02 ns | 28.81 / 31.15 ns | 0 / 40 B |
+| `LockedDictionary` (unbounded fixed window) | Admit / Deny | 54.60 / 51.70 ns | 60.87 / 51.17 ns | 0 / 0 B |
+
+Under multi-threaded keyed traffic (**4,096 uniform client keys** across persistent workers, ns/op = batch elapsed time / total decisions):
+
+| Keyed Limiter (4,096 uniform keys) | x64 (1 / 4 / 16 threads) | ARM64 (1 / 4 / 16 threads) | Allocated |
+|---|---:|---:|---:|
+| **Limiter.Core 0.2.1 (`Gcra`)** | **62.63 / 36.66 / 39.75 ns** | **82.11 / 45.02 / 50.83 ns** | **0 B** |
+| **Limiter.Core 0.2.1 (`TokenBucket`)** | **64.24 / 36.29 / 37.01 ns** | **84.46 / 41.43 / 54.21 ns** | **0 B** |
+| `.NET PartitionedRateLimiter` (TokenBucket) | 61.18 / 194.87 / 216.78 ns | 99.61 / 137.47 / 139.16 ns | 128 B |
+
+At 4–16 threads across 4,096 keys, `Limiter.Core` achieved **5.3×–5.9× higher throughput on x64** and **2.6×–3.3× higher throughput on ARM64** than `System.Threading.RateLimiting.PartitionedRateLimiter` while allocating `0 B` vs `128 B` per acquisition (`RateLimitLease` + partition bookkeeping). `Polly.RateLimiting` internally throws and catches `RateLimitRejectedException` on denied permits even when callers use Polly v8's exception-free `ExecuteOutcomeAsync`, incurring `69–84 µs` and `~38 KB` of stack-trace/telemetry allocations per rejection.
+
+#### High-cardinality IP churn & bounded memory
+
+Steady-state throughput, per-call allocations, and live retained managed heap (`GC.GetTotalMemory(true)`) while streaming unique IPv4 addresses (`--ecosystem-churn`):
+
+| Library | Unique IPs | x64 req/s | ARM64 req/s | Alloc / op | Retained heap |
+|---|---:|---:|---:|---:|---:|
+| **Limiter.Core 0.2.1 (65,536-slot cap)** | **200,000** | **3,574,467** | **2,388,813** | **0 B** | **4.35 MiB** (fixed ceiling) |
+| `.NET PartitionedRateLimiter` (TokenBucket) | 200,000 | 1,132,701 | 1,082,302 | 648 B | 47.0–47.7 MiB (grows with cardinality) |
+| `AspNetCoreRateLimit` (`MemoryCache`) | 50,000 | 449,300 | 328,211 | 1,091 B | 10.36 MiB at 50k IPs (~41 MiB at 200k) |
+
+`PartitionedRateLimiter` was measured with `AutoReplenishment = false` so 200,000 concurrent partition timers would not starve the runner; its retained heap still grew >10× past `Limiter.Core`'s fixed 65,536-slot budget because unseen keys allocate new limiter instances until periodic idle sweeps run.
 
 #### Returning clients under churn
 
-Each new IP alternates with a visit from a pool of 8,192 returning clients. With time frozen and one permit per client, an admitted return counts as a quota reset. Both sizes use the candidate build.
+Each new IP alternates with a visit from a pool of 8,192 returning clients (median across 7 timed replays after 3 warmups, frozen clock, 1 permit/client):
 
-| Runner | Slots | Return hit fraction | Active evictions | Quota resets | Requests/s |
+| Runner | Slots | Return hit fraction | Active evictions | Quota resets | Median req/s (min–max) |
 |---|---:|---:|---:|---:|---:|
-| x64 | 16384 | 0.410175 | 408571 | 154619 | 5698491 |
-| x64 | 65536 | 0.945889 | 218985 | 14185 | 8037751 |
-| ARM64 | 16384 | 0.447182 | 398870 | 144918 | 6203065 |
-| ARM64 | 65536 | 0.945370 | 219121 | 14321 | 7317624 |
+| x64 | 16,384 | 0.428055 | 403,884 | 149,932 | 12,805,721 (12.72M–12.87M) |
+| x64 | 65,536 | 0.945004 | 219,217 | 14,417 | 13,073,242 (13.02M–13.24M) |
+| ARM64 | 16,384 | 0.431339 | 403,023 | 149,071 | 8,325,164 (8.27M–8.39M) |
+| ARM64 | 65,536 | 0.948174 | 218,386 | 13,586 | 8,026,971 (7.91M–8.08M) |
 
-The larger table retained about 94.5% of returning visits. Resets fell by roughly a factor of ten and throughput rose about 41% on x64 and 18% on ARM64 in this replay.
+The 65,536-slot default retained `94.5%–94.8%` of returning clients under continuous 1:1 new-IP flood, cutting premature quota resets by >10× compared to 16,384 slots.
 
-#### HTTP load
+#### Circuit breaker comparison (`Limiter.Core 0.2.1` vs `Polly.Core 8.9.1`)
 
-One CPU ran `oha` with 32 connections. The other three ran Kestrel and the proxy where applicable. Percentiles are milliseconds at 1,000 requests/s with latency correction. A separate unpaced run measured saturation throughput.
+`Polly.Core` 8.9.1 uses a pooled `ResilienceContext` and zero-throw `ExecuteOutcomeAsync` on both closed and open paths (its lowest-overhead API).
 
-| Runner | Mode | P50 | P95 | P99 | Saturation requests/s |
-|---|---|---:|---:|---:|---:|
-| x64 | Direct Kestrel | 0.136 | 0.206 | 0.26 | 47940 |
-| x64 | In-process | 0.129 | 0.165 | 0.21 | 47140 |
-| x64 | Sidecar admit | 0.314 | 0.507 | 1.061 | 26244 |
-| x64 | Sidecar 429 | 0.132 | 0.202 | 0.293 | 46991 |
-| ARM64 | Direct Kestrel | 0.051 | 0.073 | 0.119 | 150576 |
-| ARM64 | In-process | 0.049 | 0.057 | 0.072 | 147000 |
-| ARM64 | Sidecar admit | 0.117 | 0.213 | 0.342 | 64142 |
-| ARM64 | Sidecar 429 | 0.051 | 0.073 | 0.097 | 153914 |
+| Operation | `Limiter.Core 0.2.1` (x64 / ARM64) | `Polly.Core 8.9.1` (x64 / ARM64) | Alloc (`Limiter` / `Polly`) |
+|---|---:|---:|---:|
+| Closed admit + record (pre-measured TTFB) | **10.56 / 14.43 ns** | 118.64 / 168.11 ns | **0 B** / 0 B |
+| Closed admit + live TTFB clock + record | **60.43 / 78.79 ns** | 118.64 / 168.11 ns | **0 B** / 0 B |
+| Open reject (1 thread) | **30.12 / 35.68 ns** | 177.66 / 243.49 ns | **0 B** / 200 B |
+| Closed admit + record (16 threads, batch/op) | **108.40 / 93.69 ns** | 278.37 / 418.81 ns | **0 B** / 0 B |
+| Open reject (16 threads, batch/op) | **18.20 / 25.10 ns** | 264.07 / 403.82 ns | **0 B** / 200 B |
 
-In-process saturation throughput was about 2% below direct Kestrel on both runners. The 429 path ends at the proxy without forwarding upstream.
+During an upstream outage (`Open`), `Polly.Core` allocates a `200 B` `BrokenCircuitException` inside `Outcome<T>` on every rejected call, whereas `Limiter.Core` rejects in `30–36 ns` single-threaded (`18–25 ns` amortized across 16 threads) with `0 B` allocated.
 
-[Full results and assembly audit](docs/benchmarks/0.3.0/)
+#### HTTP server & reverse-proxy load (`Limiter.Proxy` vs Microsoft `YARP 2.3.0`)
+
+CPU `0` ran `oha` (`-c 32`); CPUs `1–3` ran Kestrel and the reverse proxy. Fixed-rate columns measure `P50 / P95 / P99` latency in milliseconds at 1,000 req/s with coordinated-omission latency correction (`--latency-correction`). Saturation measures unpaced `req/s`.
+
+| Mode | x64 P50 / P95 / P99 (ms) | x64 Saturation (req/s) | ARM64 P50 / P95 / P99 (ms) | ARM64 Saturation (req/s) |
+|---|---:|---:|---:|---:|
+| Direct Kestrel (`/`) | 0.081 / 0.203 / 0.339 | 118,387* | 0.115 / 0.208 / 0.332 | 108,094* |
+| In-process `Limiter.Core 0.2.1` | **0.074 / 0.172 / 0.276** | 116,956* | **0.106 / 0.133 / 0.166** | 109,885* |
+| In-process ASP.NET Core `UseRateLimiter` | 0.076 / 0.167 / 0.341 | 123,365* | 0.111 / 0.143 / 0.225 | 113,202* |
+| **Sidecar admit — `Limiter.Proxy 0.2.1`** | **0.192 / 0.346 / 0.819** | **58,374** | **0.352 / 0.593 / 1.051** | **28,259** |
+| Sidecar admit — `Limiter.Proxy 0.2.0` | 0.199 / 0.363 / 0.601 | 58,371 | 0.371 / 0.597 / 1.063 | 26,882 |
+| Sidecar admit — `YARP 2.3.0` + `UseRateLimiter` | 0.212 / 0.420 / 1.045 | 55,701 | 0.392 / 0.646 / 1.409 | 24,813 |
+| **Sidecar `429` — `Limiter.Proxy 0.2.1`** | **0.082 / 0.167 / 0.271** | 117,819* | **0.113 / 0.208 / 0.268** | 111,144* |
+| Sidecar `429` — `Limiter.Proxy 0.2.0` | 0.081 / 0.179 / 0.297 | 117,661* | 0.114 / 0.210 / 0.287 | 108,212* |
+| Sidecar `429` — `YARP 2.3.0` + `UseRateLimiter` | 0.078 / 0.170 / 0.314 | 122,444* | 0.114 / 0.234 / 0.374 | 117,347* |
+
+*\*Non-forwarding saturation runs (`direct`, `inproc*`, and `429` local rejections) reach ~108k–123k req/s where the single-vCPU `oha` generator on CPU `0` saturates; compare those modes using the 1,000 req/s latency-corrected percentiles. Full HTTP forwarding (`Sidecar admit`) runs well below generator saturation: `Limiter.Proxy 0.2.1` matched `0.2.0` on x64 (`+5.1%` faster on ARM64) and outperformed `YARP 2.3.0 + UseRateLimiter` by **+4.8% on x64** and **+13.9% on ARM64** with lower `P50`/`P95`/`P99` latencies, while also enforcing circuit breaking on time to first body byte and setting `X-RateLimit-*` response headers.*
+
+[Full 0.2.1 paired & ecosystem reports](docs/benchmarks/0.2.1/) · [Earlier pre-0.2.1 paired run 51628704501](docs/benchmarks/0.3.0/)
 
 ### 0.2.0 memory and allocations
 
@@ -257,7 +313,9 @@ Install the .NET 10 SDK. Run the benchmarks outside a debugger on an otherwise i
 dotnet restore
 dotnet build -c Release --no-restore
 dotnet test -c Release --no-build
-dotnet run -c Release --no-build --project benchmarks/Limiter.Benchmarks -- --filter '*Focused*'
+dotnet run -c Release --no-build --project benchmarks/Limiter.Benchmarks -- --filter '*.EcosystemRate.*'
+dotnet run -c Release --no-build --project benchmarks/Limiter.Benchmarks -- --ecosystem-churn
+dotnet run -c Release --no-build --project benchmarks/Limiter.Benchmarks -- --returns
 dotnet run -c Release --no-build --project benchmarks/Limiter.Benchmarks -- --profile 65536
 ```
 
