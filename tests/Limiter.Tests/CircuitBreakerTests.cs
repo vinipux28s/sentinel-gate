@@ -122,7 +122,7 @@ public sealed class CircuitBreakerTests
         {
             var breaker = new CircuitBreaker(Policy);
             for (int i = 0; i < 10_000; i++) Call(breaker);
-            long before = GC.GetAllocatedBytesForCurrentThread();
+            long before = AllocationMeasurement.Start();
             for (int i = 0; i < 100_000; i++)
             {
                 breaker.TryEnter(out var permit);

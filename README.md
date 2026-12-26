@@ -111,7 +111,7 @@ Mean ns/op across two interleaved `A-B-A-B` launches on the same VM (`baseline1 
 | Breaker admit + live TTFB timestamps + record | 60.78 → 60.99 ns | 78.38 → 78.52 ns | 0 B |
 | Breaker reject open (monotonic deadline check) | 32.02 → 30.45 ns | 36.91 → 35.15 ns | 0 B |
 
-Open rejection improved by `4.8%–4.9%` across all four rounds on both runners. `MidBurst` exercises fractional arithmetic (`0 < debt < tolerance` and non-zero 48-bit remainder carry) with a manual clock, isolating engine arithmetic from OS `clock_gettime` overhead (~35–63 ns). Under 16-thread single-key contention (`4.25×` oversubscribed on 4 vCPUs), ARM64 improved by `14.1%–20.1%` from CAS observation reuse, whereas x64 (2 physical cores with SMT) added ~10–11% on single-key retry loops due to the contended `LastSeen` expiration recheck; 4,096-key uniform contention stayed within the measurement noise band on both hosts.
+Open rejection improved by `4.8%–4.9%` across all four rounds on both runners. `MidBurst` exercises fractional arithmetic (`0 < debt < tolerance` and non-zero 48-bit remainder carry) with a manual clock, isolating engine arithmetic from OS `clock_gettime` overhead (~35–63 ns). Under 16-worker single-key contention (`4×` active worker oversubscription on 4 vCPUs, `4.25×` including the barrier coordinator thread), ARM64 improved by `14.1%–20.1%` from CAS observation reuse, whereas x64 (2 physical cores with SMT, `8×` workers per physical core) traded `+10.3%–10.8%` on single-key retry loops for the contended `LastSeen` expiration recheck (`#4`); 4,096-key uniform contention stayed within the measurement noise band on both hosts.
 
 #### Rate-limiting libraries (.NET 10 head-to-head)
 
@@ -137,7 +137,7 @@ Under multi-threaded keyed traffic (**4,096 uniform client keys** across persist
 | **Limiter.Core 0.2.1 (`TokenBucket`)** | **64.24 / 36.29 / 37.01 ns** | **84.46 / 41.43 / 54.21 ns** | **0 B** |
 | `.NET PartitionedRateLimiter` (TokenBucket) | 61.18 / 194.87 / 216.78 ns | 99.61 / 137.47 / 139.16 ns | 128 B |
 
-At 4–16 threads across 4,096 keys, `Limiter.Core` achieved **5.3×–5.9× higher throughput on x64** and **2.6×–3.3× higher throughput on ARM64** than `System.Threading.RateLimiting.PartitionedRateLimiter` while allocating `0 B` vs `128 B` per acquisition (`RateLimitLease` + partition bookkeeping). `Polly.RateLimiting` internally throws and catches `RateLimitRejectedException` on denied permits even when callers use Polly v8's exception-free `ExecuteOutcomeAsync`, incurring `69–84 µs` and `~38 KB` of stack-trace/telemetry allocations per rejection.
+At 4–16 threads across 4,096 keys, `Limiter.Core` achieved **5.3×–5.9× higher throughput on x64** and **2.6×–3.3× higher throughput on ARM64** than `System.Threading.RateLimiting.PartitionedRateLimiter` while allocating `0 B` vs `128 B` per acquisition (`RateLimitLease` + partition bookkeeping). Even under Polly v8's exception-free `ExecuteOutcomeAsync`, `Polly.RateLimiting.RateLimiterResilienceStrategy.ExecuteCore` calls `ExceptionUtilities.TrySetStackTrace` (`ExceptionDispatchInfo.SetCurrentStackTrace`) on every `RateLimiterRejectedException`; capturing the full call stack scales with frame depth (`69–84 µs` and `~38 KB` inside BenchmarkDotNet's invocation frames; `~27 µs` and `~16.5 KB` in a shallow direct caller).
 
 #### High-cardinality IP churn & bounded memory
 
@@ -166,14 +166,14 @@ The 65,536-slot default retained `94.5%–94.8%` of returning clients under cont
 
 #### Circuit breaker comparison (`Limiter.Core 0.2.1` vs `Polly.Core 8.9.1`)
 
-`Polly.Core` 8.9.1 uses a pooled `ResilienceContext` and zero-throw `ExecuteOutcomeAsync` on both closed and open paths (its lowest-overhead API).
+`Polly.Core` 8.9.1 uses a pooled `ResilienceContext` and zero-throw `ExecuteOutcomeAsync` on both closed and open paths (its lowest-overhead API). Because Polly always samples `TimeProvider.System` internally for its `SamplingDuration` window, its closed path pairs directly with `Limiter.Core`'s live-clock closed path (`60.43 / 78.79 ns` single-threaded, `108.40 / 93.69 ns` at 16 threads); the pre-measured TTFB row (`10.56 / 14.43 ns`) shows `Limiter.Core` when the caller already holds elapsed latency.
 
 | Operation | `Limiter.Core 0.2.1` (x64 / ARM64) | `Polly.Core 8.9.1` (x64 / ARM64) | Alloc (`Limiter` / `Polly`) |
 |---|---:|---:|---:|
-| Closed admit + record (pre-measured TTFB) | **10.56 / 14.43 ns** | 118.64 / 168.11 ns | **0 B** / 0 B |
 | Closed admit + live TTFB clock + record | **60.43 / 78.79 ns** | 118.64 / 168.11 ns | **0 B** / 0 B |
+| Closed admit + record (pre-measured TTFB) | **10.56 / 14.43 ns** | — | **0 B** / — |
 | Open reject (1 thread) | **30.12 / 35.68 ns** | 177.66 / 243.49 ns | **0 B** / 200 B |
-| Closed admit + record (16 threads, batch/op) | **108.40 / 93.69 ns** | 278.37 / 418.81 ns | **0 B** / 0 B |
+| Closed admit + live clock + record (16 threads, batch/op) | **108.40 / 93.69 ns** | 278.37 / 418.81 ns | **0 B** / 0 B |
 | Open reject (16 threads, batch/op) | **18.20 / 25.10 ns** | 264.07 / 403.82 ns | **0 B** / 200 B |
 
 During an upstream outage (`Open`), `Polly.Core` allocates a `200 B` `BrokenCircuitException` inside `Outcome<T>` on every rejected call, whereas `Limiter.Core` rejects in `30–36 ns` single-threaded (`18–25 ns` amortized across 16 threads) with `0 B` allocated.

@@ -150,7 +150,7 @@ public sealed class RateLimiterTests
         {
             var limiter = new RateLimiter(Small with { Algorithm = algorithm, ShardCount = 8, MaxKeysPerShard = 32 });
             for (uint i = 0; i < 10_000; i++) limiter.TryAcquire(ClientKey.FromIPv4(i));
-            long before = GC.GetAllocatedBytesForCurrentThread();
+            long before = AllocationMeasurement.Start();
             for (uint i = 0; i < 1_000_000; i++) limiter.TryAcquire(ClientKey.FromIPv4(i * 2654435761u));
             long delta = GC.GetAllocatedBytesForCurrentThread() - before;
             Assert.Equal(0, delta);

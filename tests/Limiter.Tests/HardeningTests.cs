@@ -412,7 +412,7 @@ public sealed class HardeningTests
                 trusted.Scheme(ctx, peerTrusted: true);
             }
 
-            long before = GC.GetAllocatedBytesForCurrentThread();
+            long before = AllocationMeasurement.Start();
             ClientKey lastKey = default;
             string lastScheme = "";
             for (int i = 0; i < 50_000; i++)

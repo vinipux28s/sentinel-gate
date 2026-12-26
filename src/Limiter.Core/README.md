@@ -89,6 +89,8 @@ Mean ns/op across two interleaved `A-B-A-B` launches on the same VM (`0 B/op` ac
 | Breaker admit + record (pre-measured / live clock) | 10.65 → 10.64 / 60.78 → 60.99 ns | 15.64 → 15.96 / 78.38 → 78.52 ns | 0 B |
 | Breaker reject open | 32.02 → 30.45 ns | 36.91 → 35.15 ns | 0 B |
 
+Under 16-worker single-key contention (`4×` active worker oversubscription on 4 vCPUs; `8×` on x64's 2 physical SMT cores), ARM64 improved by `14.1%–20.1%` while x64 traded `+10.3%–10.8%` on single-key CAS retry loops for the contended `LastSeen` expiration recheck (`#4`).
+
 #### Comparison with .NET 10 libraries (`v0.2.1`)
 
 | Library / Strategy | Path | x64 Mean | ARM64 Mean | Allocated |
@@ -101,8 +103,10 @@ Mean ns/op across two interleaved `A-B-A-B` launches on the same VM (`0 B/op` ac
 | `.NET PartitionedRateLimiter` (16 threads, 4,096 keys) | Admit | 216.78 ns *(vs **39.75 ns** GCRA)* | 139.16 ns *(vs **50.83 ns** GCRA)* | 128 B *(vs **0 B**)* |
 | `Polly.RateLimiting` 8.9.1 (`ExecuteOutcomeAsync`) | Admit / Deny | 135.56 / 69,126.31 ns | 445.18 / 83,990.60 ns | 160 / 37,877 B |
 | `AspNetCoreRateLimit` 5.0.0 (`MemoryCache`) | Admit / Deny | 1,136.31 / 1,157.80 ns | 1,527.69 / 1,537.77 ns | 1,016 / 1,024 B |
-| **Limiter.Core 0.2.1 `CircuitBreaker`** | Closed (const / clock) / Open | **10.56 / 60.43 / 30.12 ns** | **14.43 / 78.79 / 35.68 ns** | **0 / 0 / 0 B** |
-| `Polly.Core` 8.9.1 `CircuitBreaker` (`ExecuteOutcomeAsync`) | Closed / Open | 118.64 / 177.66 ns | 168.11 / 243.49 ns | 0 / 200 B |
+| **Limiter.Core 0.2.1 `CircuitBreaker`** | Closed (live clock / const) / Open | **60.43 / 10.56 / 30.12 ns** | **78.79 / 14.43 / 35.68 ns** | **0 / 0 / 0 B** |
+| `Polly.Core` 8.9.1 `CircuitBreaker` (`ExecuteOutcomeAsync`) | Closed (internal clock) / Open | 118.64 / 177.66 ns | 168.11 / 243.49 ns | 0 / 200 B |
+
+`Polly.Core` samples `TimeProvider.System` internally on every closed call, so its closed row (`118.64 / 168.11 ns`) pairs with `Limiter.Core`'s live-clock path (`60.43 / 78.79 ns`). `Polly.RateLimiting` denied calls populate a full stack trace via `ExceptionUtilities.TrySetStackTrace` on `RateLimiterRejectedException` even under `ExecuteOutcomeAsync` (`~38 KB` inside BenchmarkDotNet's stack frames; `~16.5 KB` in a shallow direct caller).
 
 Under **200,000 unique client IPs**, `Limiter.Core` sustained **3.57M req/s** on x64 (**2.39M req/s** on ARM64) with **0 B/op** and a fixed **4.35 MiB** retained heap, whereas `.NET PartitionedRateLimiter` ran at `1.13M / 1.08M req/s`, allocated `648 B/op`, and retained **47.0–47.7 MiB** (`AspNetCoreRateLimit` retained `10.36 MiB` after 50,000 IPs at `1,091 B/op`). In HTTP sidecar load testing (`oha`, 32 connections), `Limiter.Proxy 0.2.1` forwarded `58,374 req/s` on x64 (`28,259 req/s` on ARM64) vs `55,701 req/s` (`24,813 req/s` on ARM64) for `Yarp.ReverseProxy 2.3.0 + UseRateLimiter`, with lower `P50`/`P95`/`P99` latencies at 1,000 req/s.
 

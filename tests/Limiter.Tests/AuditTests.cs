@@ -114,7 +114,7 @@ public sealed class AuditTests
             breaker.Complete(permit, true, default);
             for (int i = 0; i < 10000; i++) breaker.TryEnter(out _);
             int admitted = 0;
-            long before = GC.GetAllocatedBytesForCurrentThread();
+            long before = AllocationMeasurement.Start();
             for (int i = 0; i < 100000; i++)
                 if (breaker.TryEnter(out _)) admitted++;
             long delta = GC.GetAllocatedBytesForCurrentThread() - before;

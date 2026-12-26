@@ -150,7 +150,7 @@ public sealed class BoundaryTests
                 limiter.TryAcquire(Key);
                 limiter.TryAcquire(Key);
             }
-            long before = GC.GetAllocatedBytesForCurrentThread();
+            long before = AllocationMeasurement.Start();
             for (int i = 0; i < 100_000; i++)
             {
                 clock.AdvanceMs(2000);
