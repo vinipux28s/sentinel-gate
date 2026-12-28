@@ -18,6 +18,7 @@ public static class ProxyHost
         var builder = WebApplication.CreateBuilder(args);
         configure?.Invoke(builder);
         var settings = builder.Configuration.GetSection("Proxy").Get<ProxySettings>() ?? new();
+        var metricsAllowedNetworks = ClientIdentity.ParseNetworks(settings.MetricsAllowedNetworks);
         builder.WebHost.ConfigureKestrel(server =>
         {
             server.AddServerHeader = false;
@@ -49,6 +50,8 @@ public static class ProxyHost
         });
         app.Map("/metrics", (HttpContext context) =>
         {
+            if (!ClientIdentity.IsPeerAllowed(metricsAllowedNetworks, context.Connection.RemoteIpAddress))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (!IsGetOrHead(context.Request.Method)) return MethodNotAllowed(context);
             if (HttpMethods.IsHead(context.Request.Method))
             {

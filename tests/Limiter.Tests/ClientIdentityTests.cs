@@ -33,4 +33,25 @@ public sealed class ClientIdentityTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new ClientIdentity([], -1));
         Assert.Throws<ArgumentOutOfRangeException>(() => new ClientIdentity([], 129));
     }
+
+    [Fact]
+    public void PeerAllowListMatchesIpv4Ipv6AndIpv4MappedCidrsAndRejectsNull()
+    {
+        var allowList = ClientIdentity.ParseNetworks(["127.0.0.1", "10.20.0.0/16", "::1", "2001:db8:abcd::/48", "::ffff:192.0.2.0/120"]);
+
+        Assert.True(ClientIdentity.IsPeerAllowed(allowList, IPAddress.Parse("127.0.0.1")));
+        Assert.True(ClientIdentity.IsPeerAllowed(allowList, IPAddress.Parse("::ffff:127.0.0.1")));
+        Assert.True(ClientIdentity.IsPeerAllowed(allowList, IPAddress.Parse("10.20.5.9")));
+        Assert.True(ClientIdentity.IsPeerAllowed(allowList, IPAddress.Parse("::1")));
+        Assert.True(ClientIdentity.IsPeerAllowed(allowList, IPAddress.Parse("2001:db8:abcd::42")));
+        Assert.True(ClientIdentity.IsPeerAllowed(allowList, IPAddress.Parse("192.0.2.55")));
+
+        Assert.False(ClientIdentity.IsPeerAllowed(allowList, IPAddress.Parse("127.0.0.2")));
+        Assert.False(ClientIdentity.IsPeerAllowed(allowList, IPAddress.Parse("10.21.0.1")));
+        Assert.False(ClientIdentity.IsPeerAllowed(allowList, IPAddress.Parse("2001:db8:ffff::1")));
+        Assert.False(ClientIdentity.IsPeerAllowed(allowList, null));
+
+        Assert.True(ClientIdentity.IsPeerAllowed([], null));
+        Assert.True(ClientIdentity.IsPeerAllowed([], IPAddress.Parse("198.51.100.1")));
+    }
 }

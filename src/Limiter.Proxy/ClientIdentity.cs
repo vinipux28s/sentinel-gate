@@ -146,9 +146,32 @@ public sealed class ClientIdentity
     internal static IPAddress Normalize(IPAddress address) =>
         address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
-    private static IPNetwork ParseNetwork(string text)
+    internal static IPNetwork[] ParseNetworks(IEnumerable<string> networks)
     {
-        if (text.Contains('/')) return IPNetwork.Parse(text);
+        ArgumentNullException.ThrowIfNull(networks);
+        return networks.Select(ParseNetwork).ToArray();
+    }
+
+    internal static bool IsPeerAllowed(IPNetwork[] allowedNetworks, IPAddress? remote)
+    {
+        if (allowedNetworks.Length == 0) return true;
+        if (remote is null) return false;
+        IPAddress peer = Normalize(remote);
+        foreach (var network in allowedNetworks)
+            if (network.Contains(peer)) return true;
+        return false;
+    }
+
+    internal static IPNetwork ParseNetwork(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (text.Contains('/'))
+        {
+            IPNetwork parsed = IPNetwork.Parse(text);
+            if (parsed.BaseAddress.IsIPv4MappedToIPv6 && parsed.PrefixLength >= 96)
+                return new(parsed.BaseAddress.MapToIPv4(), parsed.PrefixLength - 96);
+            return parsed;
+        }
         IPAddress address = Normalize(IPAddress.Parse(text));
         return new(address, address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128);
     }

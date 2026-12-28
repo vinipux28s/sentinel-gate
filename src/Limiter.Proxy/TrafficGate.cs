@@ -12,11 +12,53 @@ public readonly record struct Telemetry(
     double P50, double P95, double P99, string CircuitState, int ActiveKeys);
 
 /// <summary>One policy shared by all requests to an upstream, or by one isolated demo session.</summary>
-public sealed class TrafficGate(
-    IRateLimiter limiter, ICircuitBreaker breaker, int capacity, bool failOpen, ILogger logger)
+public sealed class TrafficGate
 {
+    private readonly IRateLimiter _limiter;
+    private readonly ICircuitBreaker _breaker;
+    private readonly int _capacity;
+    private readonly bool _failOpen;
+    private readonly ILogger _logger;
+    private readonly TimeProvider _clock;
+    private readonly long _clockOrigin;
+    private readonly long _snapshotTtlTicks;
+    private readonly Lock _snapshotLock = new();
     private readonly long[] _latencies = CreateLatencies();
+    private CachedSnapshot? _cachedSnapshot;
     private long _allowed, _dropped, _circuitOpen, _failed, _internalErrors, _streamErrors, _samples;
+
+    private sealed class CachedSnapshot(Telemetry telemetry, long timestampTicks)
+    {
+        public readonly Telemetry Telemetry = telemetry;
+        public readonly long TimestampTicks = timestampTicks;
+    }
+
+    public TrafficGate(IRateLimiter limiter, ICircuitBreaker breaker, int capacity, bool failOpen, ILogger logger)
+        : this(limiter, breaker, capacity, failOpen, logger, TimeProvider.System, TimeSpan.Zero) { }
+
+    public TrafficGate(
+        IRateLimiter limiter,
+        ICircuitBreaker breaker,
+        int capacity,
+        bool failOpen,
+        ILogger logger,
+        TimeProvider? clock,
+        TimeSpan snapshotCacheTtl)
+    {
+        ArgumentNullException.ThrowIfNull(limiter);
+        ArgumentNullException.ThrowIfNull(breaker);
+        ArgumentNullException.ThrowIfNull(logger);
+        if (snapshotCacheTtl < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(snapshotCacheTtl));
+        _limiter = limiter;
+        _breaker = breaker;
+        _capacity = capacity;
+        _failOpen = failOpen;
+        _logger = logger;
+        _clock = clock ?? TimeProvider.System;
+        _clockOrigin = _clock.GetTimestamp();
+        _snapshotTtlTicks = snapshotCacheTtl.Ticks;
+    }
 
     private static long[] CreateLatencies()
     {
@@ -27,21 +69,21 @@ public sealed class TrafficGate(
 
     public static TrafficGate Create(ProxySettings settings, TimeProvider clock, ILogger logger) =>
         new(new RateLimiter(settings.Rate, clock), new CircuitBreaker(settings.Circuit, clock),
-            settings.Rate.Capacity, settings.FailOpen, logger);
+            settings.Rate.Capacity, settings.FailOpen, logger, clock, settings.MetricsCacheDuration);
 
     public Admission Enter(ClientKey key)
     {
-        var decision = new RateLimitDecision(true, capacity, 0, 0, 0);
+        var decision = new RateLimitDecision(true, _capacity, 0, 0, 0);
         CircuitPermit permit = default;
         try
         {
-            decision = limiter.TryAcquire(key);
+            decision = _limiter.TryAcquire(key);
             if (!decision.IsAllowed)
             {
                 Interlocked.Increment(ref _dropped);
                 return new(decision, default, StatusCodes.Status429TooManyRequests);
             }
-            if (!breaker.TryEnter(out permit))
+            if (!_breaker.TryEnter(out permit))
             {
                 Interlocked.Increment(ref _circuitOpen);
                 return new(decision, default, StatusCodes.Status503ServiceUnavailable, CircuitOpen: true);
@@ -50,7 +92,7 @@ public sealed class TrafficGate(
         catch (Exception ex)
         {
             InternalFault(ex);
-            if (!failOpen) return new(decision, default, StatusCodes.Status503ServiceUnavailable);
+            if (!_failOpen) return new(decision, default, StatusCodes.Status503ServiceUnavailable);
         }
         Interlocked.Increment(ref _allowed);
         return new(decision, permit, 0);
@@ -68,7 +110,7 @@ public sealed class TrafficGate(
         try
         {
             // Even when timing is unavailable the upstream status is authoritative.
-            breaker.Complete(admission.Permit, failed, ttfb.GetValueOrDefault());
+            _breaker.Complete(admission.Permit, failed, ttfb.GetValueOrDefault());
         }
         catch (Exception ex)
         {
@@ -80,7 +122,7 @@ public sealed class TrafficGate(
 
     public void Abandon(Admission admission)
     {
-        try { breaker.Abandon(admission.Permit); }
+        try { _breaker.Abandon(admission.Permit); }
         catch (Exception ex) { InternalFault(ex); }
     }
 
@@ -89,10 +131,36 @@ public sealed class TrafficGate(
     internal void InternalFault(Exception error)
     {
         Interlocked.Increment(ref _internalErrors);
-        logger.LogError(error, "Internal traffic policy failure (FailOpen={FailOpen})", failOpen);
+        _logger.LogError(error, "Internal traffic policy failure (FailOpen={FailOpen})", _failOpen);
     }
 
     public Telemetry Snapshot()
+    {
+        if (_snapshotTtlTicks <= 0)
+            return ComputeSnapshot();
+
+        long now = MonotonicTicks();
+        CachedSnapshot? cached = Volatile.Read(ref _cachedSnapshot);
+        if (cached is not null && now - cached.TimestampTicks < _snapshotTtlTicks)
+            return cached.Telemetry;
+
+        lock (_snapshotLock)
+        {
+            now = MonotonicTicks();
+            cached = _cachedSnapshot;
+            if (cached is not null && now - cached.TimestampTicks < _snapshotTtlTicks)
+                return cached.Telemetry;
+
+            Telemetry telemetry = ComputeSnapshot();
+            long completedAt = Math.Max(now, MonotonicTicks());
+            Volatile.Write(ref _cachedSnapshot, new CachedSnapshot(telemetry, completedAt));
+            return telemetry;
+        }
+    }
+
+    private long MonotonicTicks() => Math.Max(0L, _clock.GetElapsedTime(_clockOrigin).Ticks);
+
+    private Telemetry ComputeSnapshot()
     {
         int bound = (int)Math.Min(_latencies.Length, Volatile.Read(ref _samples));
         Span<long> buffer = stackalloc long[512];
@@ -107,7 +175,7 @@ public sealed class TrafficGate(
         return new(Volatile.Read(ref _allowed), Volatile.Read(ref _dropped),
             Volatile.Read(ref _circuitOpen), Volatile.Read(ref _failed), Volatile.Read(ref _internalErrors),
             Volatile.Read(ref _streamErrors), Percentile(sample, 50), Percentile(sample, 95),
-            Percentile(sample, 99), breaker.State.ToString(), limiter is RateLimiter rate ? rate.ActiveKeys : 0);
+            Percentile(sample, 99), _breaker.State.ToString(), _limiter is RateLimiter rate ? rate.ActiveKeys : 0);
     }
 
     private static double Percentile(ReadOnlySpan<long> sorted, int percentile) =>

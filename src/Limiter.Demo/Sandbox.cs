@@ -24,6 +24,7 @@ public sealed record DemoConfig
     internal TrafficGate CreateGate(TimeProvider clock, ILogger logger) => TrafficGate.Create(new()
     {
         FailOpen = false,
+        MetricsCacheDuration = TimeSpan.Zero,
         Rate = new()
         {
             Algorithm = Algorithm,

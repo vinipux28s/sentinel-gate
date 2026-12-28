@@ -243,6 +243,129 @@ public sealed class ProxyTests
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new Sidecar(new() { IPv6PrefixLength = prefix }, TimeProvider.System, NullLogger<Sidecar>.Instance));
 
+    [Fact]
+    public async Task ConcurrentSnapshotsCoalesceToSingleScanUnderContention()
+    {
+        var clock = new ManualClock();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var breaker = new BlockingCountingBreaker(entered, release);
+        var gate = new TrafficGate(
+            new RateLimiter(new() { Limit = 100 }, clock),
+            breaker,
+            100,
+            failOpen: true,
+            NullLogger.Instance,
+            clock,
+            TimeSpan.FromMilliseconds(250));
+
+        var results = new Telemetry[16];
+        Task workers = Contention.Run(id => results[id] = gate.Snapshot(), workers: 16);
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        release.Set();
+        await workers;
+
+        Assert.Equal(1, breaker.StateReads);
+        Assert.All(results, snap => Assert.Equal("Closed", snap.CircuitState));
+
+        clock.AdvanceMs(249);
+        await Contention.Run(id => results[id] = gate.Snapshot(), workers: 16);
+        Assert.Equal(1, breaker.StateReads);
+
+        clock.AdvanceMs(1);
+        await Contention.Run(id => results[id] = gate.Snapshot(), workers: 16);
+        Assert.Equal(2, breaker.StateReads);
+    }
+
+    [Fact]
+    public async Task ConcurrentMetricsScrapesCoalesceToSingleScanWithinTtlAndRefreshAfterExpiry()
+    {
+        var clock = new ManualClock();
+        var breaker = new CountingBreaker();
+        var gate = new TrafficGate(
+            new RateLimiter(new() { Limit = 100 }, clock),
+            breaker,
+            100,
+            failOpen: true,
+            NullLogger.Instance,
+            clock,
+            TimeSpan.FromMilliseconds(250));
+
+        await using var upstream = await TestServer.Upstream(ctx => ctx.Response.WriteAsync("ok"));
+        await using var proxy = await TestServer.Sidecar(upstream.Url, gate: gate, clock: clock);
+        using var client = proxy.Client();
+
+        Telemetry[] firstBatch = await Task.WhenAll(
+            Enumerable.Range(0, 32).Select(_ => client.GetFromJsonAsync<Telemetry>("/metrics")));
+        Assert.Equal(1, breaker.StateReads);
+        Assert.All(firstBatch, snap => Assert.Equal("Closed", snap.CircuitState));
+
+        // Still inside the 250 ms TTL window: concurrent scrapes reuse the cached snapshot without scanning.
+        clock.AdvanceMs(249);
+        Telemetry[] cachedBatch = await Task.WhenAll(
+            Enumerable.Range(0, 16).Select(_ => client.GetFromJsonAsync<Telemetry>("/metrics")));
+        Assert.Equal(1, breaker.StateReads);
+        Assert.All(cachedBatch, snap => Assert.Equal(0, snap.Allowed));
+
+        // Record traffic, then advance past TTL: concurrent scrapes trigger exactly one refresh scan.
+        Assert.Equal("ok", await client.GetStringAsync("/api"));
+        clock.AdvanceMs(1);
+        Telemetry[] refreshedBatch = await Task.WhenAll(
+            Enumerable.Range(0, 16).Select(_ => client.GetFromJsonAsync<Telemetry>("/metrics")));
+        Assert.Equal(2, breaker.StateReads);
+        Assert.All(refreshedBatch, snap =>
+        {
+            Assert.Equal(1, snap.Allowed);
+            Assert.Equal(1, snap.ActiveKeys);
+        });
+    }
+
+    [Fact]
+    public async Task MetricsAllowedNetworksEnforcesDirectPeerAclAndIgnoresSpoofedForwardedHeaders()
+    {
+        await using var upstream = await TestServer.Upstream(ctx => ctx.Response.WriteAsync("ok"));
+
+        // Allow only 10.0.0.0/8 (not loopback 127.0.0.1); even with TrustedProxies=127.0.0.0/8 and
+        // X-Forwarded-For: 10.0.0.5, direct socket peer 127.0.0.1 must receive 403 Forbidden.
+        await using var deniedProxy = await TestServer.Sidecar(upstream.Url,
+        [
+            "--Proxy:TrustedProxies:0=127.0.0.0/8",
+            "--Proxy:MetricsAllowedNetworks:0=10.0.0.0/8",
+            "--Proxy:MetricsAllowedNetworks:1=2001:db8::/32"
+        ]);
+        using var deniedClient = deniedProxy.Client();
+        using var spoofedGet = new HttpRequestMessage(HttpMethod.Get, "/metrics");
+        spoofedGet.Headers.Add("X-Forwarded-For", "10.0.0.5");
+        using var forbiddenGet = await deniedClient.SendAsync(spoofedGet);
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenGet.StatusCode);
+
+        using var forbiddenHead = await deniedClient.SendAsync(new HttpRequestMessage(HttpMethod.Head, "/metrics"));
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenHead.StatusCode);
+
+        using var forbiddenPost = await deniedClient.PostAsync("/metrics", null);
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenPost.StatusCode);
+
+        // /healthz remains accessible for local liveness checks.
+        using var health = await deniedClient.GetAsync("/healthz");
+        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+
+        // Allowing loopback permits GET and HEAD /metrics from 127.0.0.1.
+        await using var allowedProxy = await TestServer.Sidecar(upstream.Url,
+        [
+            "--Proxy:MetricsAllowedNetworks:0=127.0.0.1",
+            "--Proxy:MetricsAllowedNetworks:1=::1"
+        ]);
+        using var allowedClient = allowedProxy.Client();
+        using var okGet = await allowedClient.GetAsync("/metrics");
+        Assert.Equal(HttpStatusCode.OK, okGet.StatusCode);
+        using var okHead = await allowedClient.SendAsync(new HttpRequestMessage(HttpMethod.Head, "/metrics"));
+        Assert.Equal(HttpStatusCode.OK, okHead.StatusCode);
+
+        // Invalid MetricsAllowedNetworks CIDR fails fast at startup.
+        Assert.Throws<FormatException>(() =>
+            ProxyHost.Build(["--Proxy:MetricsAllowedNetworks:0=192.0.2.0/99"]));
+    }
+
     private static string Header(HttpResponseMessage response, string name) =>
         Assert.Single(response.Headers.GetValues(name));
 
@@ -255,5 +378,57 @@ public sealed class ProxyTests
     private sealed class FaultyLimiter : IRateLimiter
     {
         public RateLimitDecision TryAcquire(ClientKey key) => throw new InvalidOperationException("test failure");
+    }
+
+    private sealed class CountingBreaker : ICircuitBreaker
+    {
+        private int _stateReads;
+        public int StateReads => Volatile.Read(ref _stateReads);
+
+        public CircuitState State
+        {
+            get
+            {
+                Interlocked.Increment(ref _stateReads);
+                return CircuitState.Closed;
+            }
+        }
+
+        public bool TryEnter(out CircuitPermit permit)
+        {
+            permit = default;
+            return true;
+        }
+
+        public void Complete(CircuitPermit permit, bool failed, TimeSpan timeToFirstByte) { }
+        public void Abandon(CircuitPermit permit) { }
+    }
+
+    private sealed class BlockingCountingBreaker(ManualResetEventSlim entered, ManualResetEventSlim release) : ICircuitBreaker
+    {
+        private int _stateReads;
+        public int StateReads => Volatile.Read(ref _stateReads);
+
+        public CircuitState State
+        {
+            get
+            {
+                if (Interlocked.Increment(ref _stateReads) == 1)
+                {
+                    entered.Set();
+                    release.Wait(TimeSpan.FromSeconds(5));
+                }
+                return CircuitState.Closed;
+            }
+        }
+
+        public bool TryEnter(out CircuitPermit permit)
+        {
+            permit = default;
+            return true;
+        }
+
+        public void Complete(CircuitPermit permit, bool failed, TimeSpan timeToFirstByte) { }
+        public void Abandon(CircuitPermit permit) { }
     }
 }
