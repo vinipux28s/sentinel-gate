@@ -22,7 +22,7 @@ public sealed class Sidecar : IDisposable
         _settings = settings;
         _clock = clock;
         _log = logger;
-        _identity = new(settings.TrustedProxies);
+        _identity = new(settings.TrustedProxies, settings.IPv6PrefixLength);
         _client = new HttpClient(new SocketsHttpHandler
         {
             AllowAutoRedirect = false,

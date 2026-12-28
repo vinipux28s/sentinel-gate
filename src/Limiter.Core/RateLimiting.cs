@@ -13,14 +13,34 @@ public readonly record struct ClientKey(ulong High, ulong Low)
     public static ClientKey FromIPv4(uint networkOrder) => new(0, 0xffff_0000_0000UL | networkOrder);
 
     /// <summary>Converts an IPv4 or IPv6 address to a key, ignoring the IPv6 scope ID.</summary>
-    public static ClientKey FromAddress(IPAddress address)
+    public static ClientKey FromAddress(IPAddress address) => FromAddress(address, 128);
+
+    /// <summary>
+    /// Converts an IPv4 or IPv6 address to a key, masking non-IPv4-mapped IPv6 addresses to the
+    /// leading <paramref name="ipv6PrefixLength"/> bits (0–128) and ignoring the IPv6 scope ID.
+    /// </summary>
+    public static ClientKey FromAddress(IPAddress address, int ipv6PrefixLength)
     {
         ArgumentNullException.ThrowIfNull(address);
+        if (ipv6PrefixLength is < 0 or > 128)
+            throw new ArgumentOutOfRangeException(nameof(ipv6PrefixLength));
+
         Span<byte> bytes = stackalloc byte[16];
         address.TryWriteBytes(bytes, out int length);
-        return length == 4
-            ? FromIPv4(BinaryPrimitives.ReadUInt32BigEndian(bytes))
-            : new(BinaryPrimitives.ReadUInt64BigEndian(bytes), BinaryPrimitives.ReadUInt64BigEndian(bytes[8..]));
+        if (length == 4)
+            return FromIPv4(BinaryPrimitives.ReadUInt32BigEndian(bytes));
+
+        ulong high = BinaryPrimitives.ReadUInt64BigEndian(bytes);
+        ulong low = BinaryPrimitives.ReadUInt64BigEndian(bytes[8..]);
+        if (high == 0 && (low >> 32) == 0xffffUL)
+            return new(0, low);
+
+        if (ipv6PrefixLength == 128) return new(high, low);
+        if (ipv6PrefixLength == 0) return default;
+        if (ipv6PrefixLength == 64) return new(high, 0);
+        if (ipv6PrefixLength < 64)
+            return new(high & (~0UL << (64 - ipv6PrefixLength)), 0);
+        return new(high, low & (~0UL << (128 - ipv6PrefixLength)));
     }
 
     // Hash only selects the shard and chain. Equality always compares both words.

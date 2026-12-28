@@ -9,9 +9,18 @@ namespace Limiter.Proxy;
 public sealed class ClientIdentity
 {
     private readonly IPNetwork[] _trusted;
+    private readonly int _ipv6PrefixLength;
 
-    public ClientIdentity(IEnumerable<string> networks) =>
+    public ClientIdentity(IEnumerable<string> networks) : this(networks, 128) { }
+
+    public ClientIdentity(IEnumerable<string> networks, int ipv6PrefixLength)
+    {
+        ArgumentNullException.ThrowIfNull(networks);
+        if (ipv6PrefixLength is < 0 or > 128)
+            throw new ArgumentOutOfRangeException(nameof(ipv6PrefixLength));
         _trusted = networks.Select(ParseNetwork).ToArray();
+        _ipv6PrefixLength = ipv6PrefixLength;
+    }
 
     public IPAddress Resolve(IPAddress? remote, StringValues forwarded)
     {
@@ -25,13 +34,13 @@ public sealed class ClientIdentity
         {
             trustedPeer = false;
             resolved = null;
-            return ClientKey.FromAddress(remote ?? IPAddress.None);
+            return ClientKey.FromAddress(remote ?? IPAddress.None, _ipv6PrefixLength);
         }
 
         IPAddress peer = Normalize(remote ?? IPAddress.None);
         trustedPeer = Trusted(peer);
         resolved = trustedPeer ? WalkForwarded(peer, forwarded) : peer;
-        return ClientKey.FromAddress(resolved);
+        return ClientKey.FromAddress(resolved, _ipv6PrefixLength);
     }
 
     private IPAddress WalkForwarded(IPAddress peer, StringValues forwarded)

@@ -64,7 +64,7 @@ var limiter = new RateLimiter(new RateLimitOptions
 RateLimitDecision decision = limiter.TryAcquire(ClientKey.FromIPv4(0xc0000201));
 ```
 
-`ClientKey.FromAddress(ip)` keeps all 128 bits and normalizes IPv4 and IPv4-mapped IPv6 to the same identity. The hash selects a shard and chain. Collisions still compare the complete identity.
+`ClientKey.FromAddress(ip)` keeps all 128 bits and normalizes IPv4 and IPv4-mapped IPv6 to the same identity. Use `ClientKey.FromAddress(ip, ipv6PrefixLength)` (for example `64`) to mask non-IPv4-mapped IPv6 addresses to a subnet prefix. The hash selects a shard and chain. Collisions still compare the complete identity.
 
 ### Rate and recovery semantics
 
@@ -403,6 +403,7 @@ Settings bind once from the `Proxy` configuration section. Use environment varia
 | --- | --- | --- |
 | `Upstream` | `http://127.0.0.1:9000` | Fixed origin, original path and query preserved |
 | `TrustedProxies__0` | Unset | Empty list ignores client-supplied forwarding headers |
+| `IPv6PrefixLength` | `128` | Leading bits kept for IPv6 client keys (0–128; set to `64` to group `/64` subnets) |
 | `FailOpen` | `true` | Log internal policy exceptions and forward once. Set to `false` to return 503 on admission errors. |
 | `ConnectTimeout` / `FirstByteTimeout` | 3 s / 30 s | Connect deadline and total deadline through the first response byte |
 | `StreamIdleTimeout` / `ConnectionLifetime` | 60 s / 5 min | Per-read timeout and pooled connection lifetime |

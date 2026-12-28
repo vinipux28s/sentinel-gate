@@ -199,6 +199,50 @@ public sealed class ProxyTests
         Assert.Equal("", await second.GetStringAsync("/second"));
     }
 
+    [Fact]
+    public async Task SidecarMasksIpv6ClientKeysWhenIpv6PrefixLengthIsConfigured()
+    {
+        await using var upstream = await TestServer.Upstream(ctx =>
+            ctx.Response.WriteAsync(ctx.Request.Headers["X-Forwarded-For"].ToString()));
+        await using var proxy = await TestServer.Sidecar(upstream.Url,
+        [
+            "--Proxy:TrustedProxies:0=127.0.0.0/8",
+            "--Proxy:IPv6PrefixLength=64",
+            "--Proxy:Rate:Limit=1",
+            "--Proxy:Rate:Period=00:01:00"
+        ], clock: new ManualClock());
+        using var client = proxy.Client();
+
+        using var firstReq = new HttpRequestMessage(HttpMethod.Get, "/api");
+        firstReq.Headers.Add("X-Forwarded-For", "2001:db8:1:2::1");
+        using var first = await client.SendAsync(firstReq);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal("2001:db8:1:2::1", await first.Content.ReadAsStringAsync());
+
+        // Different host inside the same /64 shares the bucket and is rate-limited.
+        using var secondReq = new HttpRequestMessage(HttpMethod.Get, "/api");
+        secondReq.Headers.Add("X-Forwarded-For", "2001:db8:1:2::abcd");
+        using var second = await client.SendAsync(secondReq);
+        Assert.Equal(HttpStatusCode.TooManyRequests, second.StatusCode);
+
+        // A different /64 prefix gets its own bucket.
+        using var thirdReq = new HttpRequestMessage(HttpMethod.Get, "/api");
+        thirdReq.Headers.Add("X-Forwarded-For", "2001:db8:1:3::1");
+        using var third = await client.SendAsync(thirdReq);
+        Assert.Equal(HttpStatusCode.OK, third.StatusCode);
+        Assert.Equal("2001:db8:1:3::1", await third.Content.ReadAsStringAsync());
+
+        var metrics = await client.GetFromJsonAsync<Telemetry>("/metrics");
+        Assert.Equal(2, metrics.ActiveKeys);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(129)]
+    public void InvalidProxyIpv6PrefixLengthFailsAtStartup(int prefix) =>
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new Sidecar(new() { IPv6PrefixLength = prefix }, TimeProvider.System, NullLogger<Sidecar>.Instance));
+
     private static string Header(HttpResponseMessage response, string name) =>
         Assert.Single(response.Headers.GetValues(name));
 

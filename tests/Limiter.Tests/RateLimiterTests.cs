@@ -127,6 +127,112 @@ public sealed class RateLimiterTests
         Assert.False(limiter.TryAcquire(b).IsAllowed);
     }
 
+    [Theory]
+    [InlineData("2001:db8:1234:5678:9abc:def0:1234:5678", 128, "2001:db8:1234:5678:9abc:def0:1234:5678")]
+    [InlineData("2001:db8:1234:5678:9abc:def0:1234:5678", 127, "2001:db8:1234:5678:9abc:def0:1234:5678")]
+    [InlineData("2001:db8:1234:5678:9abc:def0:1234:5679", 127, "2001:db8:1234:5678:9abc:def0:1234:5678")]
+    [InlineData("2001:db8:1234:5678:9abc:def0:1234:5678", 65, "2001:db8:1234:5678:8000::")]
+    [InlineData("2001:db8:1234:5678:9abc:def0:1234:5678", 64, "2001:db8:1234:5678::")]
+    [InlineData("2001:db8:1234:5679:9abc:def0:1234:5678", 63, "2001:db8:1234:5678::")]
+    [InlineData("2001:db8:1234:5678:9abc:def0:1234:5678", 56, "2001:db8:1234:5600::")]
+    [InlineData("2001:db8:1234:5678:9abc:def0:1234:5678", 48, "2001:db8:1234::")]
+    [InlineData("ffff:db8:1234:5678:9abc:def0:1234:5678", 1, "8000::")]
+    [InlineData("2001:db8:1234:5678:9abc:def0:1234:5678", 0, "::")]
+    public void Ipv6PrefixMaskingCoversBoundaries(string input, int prefix, string expected)
+    {
+        var masked = ClientKey.FromAddress(IPAddress.Parse(input), prefix);
+        Assert.Equal(ClientKey.FromAddress(IPAddress.Parse(expected)), masked);
+    }
+
+    [Fact]
+    public void Ipv6PrefixMaskingPreservesIpv4AndIpv4MappedAndValidatesArguments()
+    {
+        var ipv4 = IPAddress.Parse("1.2.3.4");
+        var mapped = IPAddress.Parse("::ffff:1.2.3.4");
+        foreach (int prefix in new[] { 0, 48, 56, 64, 128 })
+        {
+            Assert.Equal(ClientKey.FromAddress(ipv4), ClientKey.FromAddress(ipv4, prefix));
+            Assert.Equal(ClientKey.FromAddress(ipv4), ClientKey.FromAddress(mapped, prefix));
+        }
+
+        Assert.Equal(
+            ClientKey.FromAddress(IPAddress.Parse("fe80::"), 64),
+            ClientKey.FromAddress(IPAddress.Parse("fe80::1%4"), 64));
+
+        Assert.Throws<ArgumentNullException>(() => ClientKey.FromAddress(null!, 64));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ClientKey.FromAddress(ipv4, -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ClientKey.FromAddress(ipv4, 129));
+    }
+
+    [Fact]
+    public void RotatingIpv6HostBitsInsideMaskedSlash64CannotBypassLimitOrEvictOtherClients()
+    {
+        var clock = new ManualClock();
+        var limiter = new RateLimiter(new()
+        {
+            Limit = 2,
+            Period = TimeSpan.FromMinutes(1),
+            ShardCount = 4,
+            MaxKeysPerShard = 2
+        }, clock);
+
+        // Place one bystander in each of the 4 shards (1 slot free per shard).
+        var bystanders = new ClientKey[4];
+        int filled = 0;
+        for (uint ip = 0xc633_6401u; filled < 4; ip++)
+        {
+            var candidate = ClientKey.FromIPv4(ip);
+            int shard = (int)((uint)candidate.GetHashCode() & 3u);
+            if (bystanders[shard] != default) continue;
+            bystanders[shard] = candidate;
+            filled++;
+            Assert.True(limiter.TryAcquire(candidate).IsAllowed);
+            Assert.True(limiter.TryAcquire(candidate).IsAllowed);
+            Assert.False(limiter.TryAcquire(candidate).IsAllowed);
+        }
+
+        int admitted = 0;
+        byte[] addrBytes = IPAddress.Parse("2001:db8:1:2::").GetAddressBytes();
+        for (int i = 1; i <= 500; i++)
+        {
+            addrBytes[14] = (byte)(i >> 8);
+            addrBytes[15] = (byte)i;
+            var key = ClientKey.FromAddress(new IPAddress(addrBytes), 64);
+            if (limiter.TryAcquire(key).IsAllowed) admitted++;
+        }
+
+        Assert.Equal(2, admitted);
+        Assert.Equal(5, limiter.ResidentKeys);
+        foreach (var bystander in bystanders)
+            Assert.False(limiter.TryAcquire(bystander).IsAllowed);
+    }
+
+    [Fact]
+    public Task MaskedFromAddressAllocatesZeroBytes() =>
+        AllocationMeasurement.Run(() =>
+        {
+            var ipv6 = IPAddress.Parse("2001:db8:1:2:3:4:5:6");
+            var mapped = IPAddress.Parse("::ffff:192.0.2.1");
+            var ipv4 = IPAddress.Parse("192.0.2.1");
+            for (int i = 0; i < 1_000; i++)
+            {
+                _ = ClientKey.FromAddress(ipv6, 64);
+                _ = ClientKey.FromAddress(mapped, 64);
+                _ = ClientKey.FromAddress(ipv4, 64);
+            }
+            ulong acc = 0;
+            long before = AllocationMeasurement.Start();
+            for (int i = 0; i < 50_000; i++)
+            {
+                acc = unchecked(acc + ClientKey.FromAddress(ipv6, 64).High
+                    + ClientKey.FromAddress(mapped, 64).Low
+                    + ClientKey.FromAddress(ipv4, 64).Low);
+            }
+            long delta = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.NotEqual(0UL, acc);
+            Assert.Equal(0, delta);
+        });
+
     [Fact]
     public void InvalidSettingsAreRejectedBeforeAllocatingTheStore()
     {

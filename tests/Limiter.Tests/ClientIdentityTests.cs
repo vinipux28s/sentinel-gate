@@ -26,4 +26,11 @@ public sealed class ClientIdentityTests
     [Fact]
     public void InvalidTrustedRangesFailAtStartup() =>
         Assert.Throws<FormatException>(() => new ClientIdentity(["192.0.2.0/88"]));
+
+    [Fact]
+    public void InvalidIpv6PrefixLengthFailsAtStartup()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientIdentity([], -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ClientIdentity([], 129));
+    }
 }
