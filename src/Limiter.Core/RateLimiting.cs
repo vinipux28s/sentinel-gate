@@ -78,25 +78,42 @@ public enum RateAlgorithm
 /// <summary>Configures the per-client quota and bounded key store.</summary>
 public sealed record RateLimitOptions
 {
-    /// <summary>Selects the admission algorithm. Defaults to GCRA.</summary>
+    internal const long TokenBucketAnchorMask = (1L << 48) - 1;
+
+    /// <summary>
+    /// Selects the admission algorithm. Defaults to <see cref="RateAlgorithm.Gcra"/>.
+    /// <see cref="RateAlgorithm.TokenBucket"/> packs its refill anchor into a 48-bit scaled clock, bounding
+    /// <see cref="IdleTimeout"/> to at most <c>((2^48 - 1) - cost) / scale</c> ticks where
+    /// <c>scale = Limit / gcd(Period.Ticks, Limit)</c> and <c>cost = Period.Ticks / gcd(Period.Ticks, Limit)</c>.
+    /// <see cref="RateAlgorithm.SlidingWindow"/> does not support a separate <see cref="Burst"/> override.
+    /// </summary>
     public RateAlgorithm Algorithm { get; init; } = RateAlgorithm.Gcra;
     /// <summary>Requests per period, from 1 through 65,535.</summary>
     public int Limit { get; init; } = 10;
     /// <summary>Quota interval, from one millisecond through one day.</summary>
     public TimeSpan Period { get; init; } = TimeSpan.FromSeconds(1);
-    /// <summary>Immediate capacity. Zero selects Limit. The sliding counter uses Limit only.</summary>
+    /// <summary>
+    /// Immediate capacity. Zero selects <see cref="Limit"/>.
+    /// For <see cref="RateAlgorithm.SlidingWindow"/>, leave at zero or equal to <see cref="Limit"/>.
+    /// </summary>
     public int Burst { get; init; }
     /// <summary>Number of independent key tables. Must be a power of two through 4,096.</summary>
     public int ShardCount { get; init; } = 64;
     /// <summary>Slots per table (default 1,024). Total slots across all tables cannot exceed 4,194,304.</summary>
     public int MaxKeysPerShard { get; init; } = 1024;
-    /// <summary>Inactivity after which a key loses its quota history, at most seven days.</summary>
+    /// <summary>
+    /// Inactivity after which a key loses its quota history, at most seven days.
+    /// When <see cref="Algorithm"/> is <see cref="RateAlgorithm.TokenBucket"/>, must also satisfy
+    /// <c>IdleTimeout.Ticks &lt;= ((2^48 - 1) - cost) / scale</c>, where
+    /// <c>scale = Limit / gcd(Period.Ticks, Limit)</c> and <c>cost = Period.Ticks / gcd(Period.Ticks, Limit)</c>.
+    /// </summary>
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromMinutes(2);
 
     /// <summary>Maximum immediate admissions for a fresh key.</summary>
     public int Capacity => Algorithm == RateAlgorithm.SlidingWindow || Burst == 0 ? Limit : Burst;
 
-    internal void Validate()
+    /// <summary>Validates option bounds and algorithm-specific constraints.</summary>
+    public void Validate()
     {
         if (!Enum.IsDefined(Algorithm))
             throw new ArgumentOutOfRangeException(nameof(Algorithm));
@@ -104,14 +121,38 @@ public sealed record RateLimitOptions
             throw new ArgumentOutOfRangeException(nameof(Limit));
         if (Burst is < 0 or > ushort.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(Burst));
+        if (Algorithm == RateAlgorithm.SlidingWindow && Burst != 0 && Burst != Limit)
+            throw new ArgumentOutOfRangeException(nameof(Burst),
+                "SlidingWindow does not support a Burst override different from Limit; leave Burst at 0 or equal to Limit.");
         if (Period < TimeSpan.FromMilliseconds(1) || Period > TimeSpan.FromDays(1))
             throw new ArgumentOutOfRangeException(nameof(Period));
         if (IdleTimeout <= TimeSpan.Zero || IdleTimeout > TimeSpan.FromDays(7))
             throw new ArgumentOutOfRangeException(nameof(IdleTimeout));
+        if (Algorithm == RateAlgorithm.TokenBucket)
+        {
+            (long scale, long cost) = ReduceRate(Period.Ticks, Limit);
+            if (IdleTimeout.Ticks > (TokenBucketAnchorMask - cost) / scale)
+            {
+                throw new ArgumentOutOfRangeException(nameof(IdleTimeout),
+                    "IdleTimeout exceeds the 48-bit TokenBucket refill clock bound ((2^48 - 1) - cost) / scale for this Limit and Period.");
+            }
+        }
         if (!BitOperations.IsPow2(ShardCount) || ShardCount > 4096)
             throw new ArgumentOutOfRangeException(nameof(ShardCount));
         if (MaxKeysPerShard <= 0 || (long)MaxKeysPerShard * ShardCount > 4_194_304)
             throw new ArgumentOutOfRangeException(nameof(MaxKeysPerShard));
+    }
+
+    internal static (long Scale, long Cost) ReduceRate(long periodTicks, int limit)
+    {
+        long divisor = Gcd(periodTicks, limit);
+        return (limit / divisor, periodTicks / divisor);
+    }
+
+    private static long Gcd(long a, long b)
+    {
+        while (b != 0) (a, b) = (b, a % b);
+        return a;
     }
 }
 

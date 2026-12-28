@@ -242,9 +242,77 @@ public sealed class RateLimiterTests
             Small with { Limit = 0 }, Small with { Burst = -1 }, Small with { Limit = 65_536 },
             Small with { Period = TimeSpan.Zero }, Small with { IdleTimeout = TimeSpan.Zero },
             Small with { Algorithm = (RateAlgorithm)1234 }, Small with { MaxKeysPerShard = int.MaxValue },
-            Small with { Algorithm = RateAlgorithm.TokenBucket, Limit = 65521, IdleTimeout = TimeSpan.FromDays(7) }
+            Small with { Algorithm = RateAlgorithm.TokenBucket, Limit = 65521, IdleTimeout = TimeSpan.FromDays(7) },
+            Small with { Algorithm = RateAlgorithm.SlidingWindow, Limit = 10, Burst = 50 }
         })
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => invalid.Validate());
             Assert.Throws<ArgumentOutOfRangeException>(() => new RateLimiter(invalid));
+        }
+    }
+
+    [Theory]
+    [InlineData(60_001, 1_000)]
+    [InlineData(65_521, 1_000)]
+    [InlineData(65_535, 1)]
+    [InlineData(65_533, 86_400_000)]
+    public void TokenBucketValidateEnforcesExact48BitIdleTimeoutBound(int limit, int periodMs)
+    {
+        long periodTicks = periodMs * TimeSpan.TicksPerMillisecond;
+        long a = periodTicks, b = limit;
+        while (b != 0) (a, b) = (b, a % b);
+        long scale = limit / a;
+        long cost = periodTicks / a;
+        long maxTicks = Math.Min(TimeSpan.FromDays(7).Ticks, (((1L << 48) - 1) - cost) / scale);
+
+        var valid = Small with
+        {
+            Algorithm = RateAlgorithm.TokenBucket,
+            Limit = limit,
+            Period = TimeSpan.FromTicks(periodTicks),
+            IdleTimeout = TimeSpan.FromTicks(maxTicks)
+        };
+        valid.Validate();
+        _ = new RateLimiter(valid, new ManualClock());
+
+        var invalid = valid with { IdleTimeout = TimeSpan.FromTicks(maxTicks + 1) };
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => invalid.Validate());
+        Assert.Equal(nameof(RateLimitOptions.IdleTimeout), ex.ParamName);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RateLimiter(invalid, new ManualClock()));
+    }
+
+    [Fact]
+    public void TokenBucketAllowsSevenDayIdleTimeoutWhenGcdReducesScale()
+    {
+        // Limit=10_000 divides Period=1s (10_000_000 ticks), so scale=1 and 7 days fits comfortably.
+        var options = Small with
+        {
+            Algorithm = RateAlgorithm.TokenBucket,
+            Limit = 10_000,
+            Period = TimeSpan.FromSeconds(1),
+            IdleTimeout = TimeSpan.FromDays(7)
+        };
+        options.Validate();
+        _ = new RateLimiter(options, new ManualClock());
+    }
+
+    [Fact]
+    public void SlidingWindowRejectsUnsupportedBurstOverridesInValidate()
+    {
+        var defaultBurst = Small with { Algorithm = RateAlgorithm.SlidingWindow, Limit = 10, Burst = 0 };
+        var matchingBurst = Small with { Algorithm = RateAlgorithm.SlidingWindow, Limit = 10, Burst = 10 };
+        defaultBurst.Validate();
+        matchingBurst.Validate();
+        _ = new RateLimiter(defaultBurst, new ManualClock());
+        _ = new RateLimiter(matchingBurst, new ManualClock());
+
+        foreach (int badBurst in new[] { 1, 9, 11, 50 })
+        {
+            var invalid = Small with { Algorithm = RateAlgorithm.SlidingWindow, Limit = 10, Burst = badBurst };
+            var ex = Assert.Throws<ArgumentOutOfRangeException>(() => invalid.Validate());
+            Assert.Equal(nameof(RateLimitOptions.Burst), ex.ParamName);
+            Assert.Throws<ArgumentOutOfRangeException>(() => new RateLimiter(invalid, new ManualClock()));
+        }
     }
 
     [Theory]

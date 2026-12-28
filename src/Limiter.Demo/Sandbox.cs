@@ -28,7 +28,7 @@ public sealed record DemoConfig
         {
             Algorithm = Algorithm,
             Limit = Rate,
-            Burst = Burst,
+            Burst = Algorithm == RateAlgorithm.SlidingWindow ? 0 : Burst,
             ShardCount = 4,
             MaxKeysPerShard = 16,
             IdleTimeout = TimeSpan.FromSeconds(30)

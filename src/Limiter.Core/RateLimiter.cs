@@ -5,7 +5,7 @@ namespace Limiter.Core;
 /// <summary>One atomic decision word per resident identity. All durations use monotonic time.</summary>
 public sealed class RateLimiter : IRateLimiter
 {
-    private const long AnchorMask = (1L << 48) - 1;
+    private const long AnchorMask = RateLimitOptions.TokenBucketAnchorMask;
     private readonly MonotonicClock _clock;
     private readonly KeyShard[] _shards;
     private readonly int _shardBits;
@@ -28,15 +28,7 @@ public sealed class RateLimiter : IRateLimiter
         _idleTicks = options.IdleTimeout.Ticks;
 
         // Represent period/limit exactly, even for e.g. three requests per second.
-        long divisor = Gcd(_period, options.Limit);
-        _scale = options.Limit / divisor;
-        _cost = _period / divisor;
-        if (_algorithm == RateAlgorithm.TokenBucket &&
-            options.IdleTimeout.Ticks > (AnchorMask - _cost) / _scale)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options),
-                "Use a shorter idle timeout for this fractional token rate (48-bit refill clock).");
-        }
+        (_scale, _cost) = RateLimitOptions.ReduceRate(_period, options.Limit);
 
         _shardBits = BitOperations.Log2((uint)options.ShardCount);
         _shards = new KeyShard[options.ShardCount];
@@ -186,10 +178,4 @@ public sealed class RateLimiter : IRateLimiter
     private long CreditMs(long credits) => Ceiling(credits, _scale * TimeSpan.TicksPerMillisecond);
     private static long ToMs(long ticks) => Ceiling(ticks, TimeSpan.TicksPerMillisecond);
     private static long Ceiling(long value, long unit) => (value + unit - 1) / unit;
-
-    private static long Gcd(long a, long b)
-    {
-        while (b != 0) (a, b) = (b, a % b);
-        return a;
-    }
 }

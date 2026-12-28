@@ -83,7 +83,7 @@ public sealed class HardeningTests
             Algorithm = algorithm,
             Limit = limit,
             Period = algorithm == RateAlgorithm.TokenBucket ? TimeSpan.FromSeconds(1) : TimeSpan.FromHours(1),
-            Burst = burst,
+            Burst = algorithm == RateAlgorithm.SlidingWindow ? 0 : burst,
             ShardCount = 1,
             MaxKeysPerShard = 2,
             IdleTimeout = idle
