@@ -64,7 +64,7 @@ var limiter = new RateLimiter(new RateLimitOptions
 RateLimitDecision decision = limiter.TryAcquire(ClientKey.FromIPv4(0xc0000201));
 ```
 
-`ClientKey.FromAddress(ip)` keeps all 128 bits and normalizes IPv4 and IPv4-mapped IPv6 to the same identity. Use `ClientKey.FromAddress(ip, ipv6PrefixLength)` (for example `64`) to mask non-IPv4-mapped IPv6 addresses to a subnet prefix. The hash selects a shard and chain. Collisions still compare the complete identity.
+`ClientKey.FromAddress(ip)` keeps all 128 bits and normalizes IPv4 and IPv4-mapped IPv6 to the same identity. Use `ClientKey.FromAddress(ip, ipv6PrefixLength)` (such as `64`) to mask non-IPv4-mapped IPv6 addresses to a subnet prefix. The hash selects a shard and chain. Collisions still compare the complete identity.
 
 ### Rate and recovery semantics
 
@@ -196,7 +196,7 @@ CPU `0` ran `oha` (`-c 32`); CPUs `1–3` ran Kestrel and the reverse proxy. Fix
 
 *\*Non-forwarding saturation runs (`direct`, `inproc*`, and `429` local rejections) reach ~108k–123k req/s where the single-vCPU `oha` generator on CPU `0` saturates; compare those modes using the 1,000 req/s latency-corrected percentiles. Full HTTP forwarding (`Sidecar admit`) runs well below generator saturation: `Limiter.Proxy 0.2.1` matched `0.2.0` on x64 (`+5.1%` faster on ARM64) and outperformed `YARP 2.3.0 + UseRateLimiter` by **+4.8% on x64** and **+13.9% on ARM64** with lower `P50`/`P95`/`P99` latencies, while also enforcing circuit breaking on time to first body byte and setting `X-RateLimit-*` response headers.*
 
-[Full 0.2.1 paired & ecosystem reports](docs/benchmarks/0.2.1/) · [Earlier pre-0.2.1 paired run 51628704501](docs/benchmarks/0.3.0/)
+[Full 0.2.1 paired & ecosystem reports](docs/benchmarks/0.2.1/) · [Earlier pre-0.2.1 paired run 51628704501](docs/benchmarks/0.2.0-pre-0.2.1/)
 
 ### 0.2.0 memory and allocations
 

@@ -10,7 +10,7 @@ public class Contention
     [Params(RateAlgorithm.Gcra, RateAlgorithm.TokenBucket, RateAlgorithm.SlidingWindow)]
     public RateAlgorithm Algorithm { get; set; }
 
-    [Params(1, 2, 4, 8, 16)]
+    [Params(1, 2, 4, 8)]
     public int Threads { get; set; }
 
     [Params(false, true)]
@@ -32,7 +32,7 @@ public class Contention
 [SimpleJob(warmupCount: 3, iterationCount: 7, invocationCount: 2)]
 public class FocusedHotKey
 {
-    [Params(1, 2, 4, 8, 16)]
+    [Params(1, 2, 4, 8)]
     public int Threads { get; set; }
 
     private readonly WorkerBatch _batch = new();
@@ -49,7 +49,7 @@ public class FocusedHotKey
 
 internal sealed class WorkerBatch
 {
-    internal const int Size = 262_144;
+    internal const int Size = 1_048_576;
     private Thread[] _workers = null!;
     private Barrier _barrier = null!;
     private RateLimiter _limiter = null!;
@@ -116,7 +116,7 @@ internal sealed class WorkerBatch
 [SimpleJob(warmupCount: 3, iterationCount: 7, invocationCount: 2)]
 public class DeniedHotKey
 {
-    [Params(1, 2, 4, 8, 16)]
+    [Params(1, 2, 4, 8)]
     public int Threads { get; set; }
     private readonly WorkerBatch _batch = new();
 

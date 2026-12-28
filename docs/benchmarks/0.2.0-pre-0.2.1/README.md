@@ -1,6 +1,6 @@
-# Limiter.Core 0.3.0 benchmark evidence
+# Pre-0.2.1 paired benchmark evidence (run 51628704501)
 
-[Run 51628704501](https://github.com/vinipux28s/sentinel-gate/actions/runs/51628704501) compared baseline `d953a348ffdcbbc33ef112aca279bf4e5949aa21` with candidate `2370d46fa4115c35f21a840edbd4e4110e314dc7`. The unmodified summaries label the candidate HEAD.
+Historical pre-`0.2.1` run kept separate from `0.3.0` measurements. [Run 51628704501](https://github.com/vinipux28s/sentinel-gate/actions/runs/51628704501) compared baseline `d953a348ffdcbbc33ef112aca279bf4e5949aa21` with candidate `2370d46fa4115c35f21a840edbd4e4110e314dc7`. The unmodified summaries label the candidate HEAD.
 
 - [x64 results](x64.md) on AMD EPYC 7763 64-Core Processor, 4 vCPUs.
 - [ARM64 results](arm64.md) on Neoverse-V3, 4 vCPUs.

@@ -8,17 +8,53 @@ namespace Limiter.Benchmarks;
 public class KeyChurn
 {
     private readonly RateLimiter _limiter;
+    private readonly RateLimiter _expiringLimiter;
+    private readonly SteppingClock _expiryClock;
     private uint _sequence;
+    private uint _expirySequence;
 
-    public KeyChurn() : this(256) { }
+    private sealed class SteppingClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void AdvanceMs(long ms) => _ticks += ms * TimeSpan.TicksPerMillisecond;
+    }
 
-    internal KeyChurn(int slots) => _limiter = new(new() { MaxKeysPerShard = slots });
+    public KeyChurn() : this(1024) { }
+
+    internal KeyChurn(int slots)
+    {
+        _limiter = new(new() { MaxKeysPerShard = slots });
+        _expiryClock = new SteppingClock();
+        _expiringLimiter = new(new()
+        {
+            MaxKeysPerShard = slots,
+            IdleTimeout = TimeSpan.FromMilliseconds(100)
+        }, _expiryClock);
+    }
 
     [Benchmark]
     public int MillionUniqueIps()
     {
         Feed(1_000_000);
         return _limiter.ResidentKeys;
+    }
+
+    [Benchmark]
+    public int MillionUniqueIpsWithExpiry()
+    {
+        // Advance 1 ms every 1,000 inserts (1,000 ms per pass = 10x IdleTimeout) so
+        // _earliestExpiry scans actively reclaim idle slots at default 65,536 capacity.
+        for (int i = 0; i < 1_000_000; i++)
+        {
+            if ((i & 1023) == 1023) _expiryClock.AdvanceMs(1);
+            uint n = ++_expirySequence;
+            n = (n ^ (n >> 16)) * 0x7feb352d;
+            n = (n ^ (n >> 15)) * 0x846ca68b;
+            _expiringLimiter.TryAcquire(ClientKey.FromIPv4(n ^ (n >> 16)));
+        }
+        return _expiringLimiter.ResidentKeys;
     }
 
     internal void Feed(int count)

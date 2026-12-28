@@ -18,6 +18,7 @@ _ReSharper*/
 
 # Local runs and browser checks
 BenchmarkDotNet.Artifacts/
+__pycache__/
 .playwright-cli/
 output/
 node_modules/

@@ -7,7 +7,7 @@ on:
       baseline:
         description: Baseline git tag or commit SHA
         required: false
-        default: "v0.2.0"
+        default: "v0.2.1"
         type: string
       filter:
         description: Optional BenchmarkDotNet glob for paired cases

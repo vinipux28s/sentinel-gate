@@ -84,7 +84,18 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 app.UseRateLimiter();
+byte[] streamChunk = new byte[1024];
+Array.Fill(streamChunk, (byte)'x');
 app.MapGet("/", () => Results.Text("ok"));
+app.MapGet("/stream", async (HttpContext context) =>
+{
+    context.Response.ContentType = "application/octet-stream";
+    for (int i = 0; i < 4; i++)
+    {
+        await context.Response.Body.WriteAsync(streamChunk, context.RequestAborted);
+        await context.Response.Body.FlushAsync(context.RequestAborted);
+    }
+});
 var limiter = new Limiter.Core.RateLimiter(new() { Limit = 65535, Period = TimeSpan.FromMilliseconds(1) });
 app.MapGet("/limited", (HttpContext context) =>
     limiter.TryAcquire(ClientKey.FromAddress(context.Connection.RemoteIpAddress!)).IsAllowed

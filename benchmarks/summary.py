@@ -45,16 +45,26 @@ def is_limiter_core_case(name):
     return True
 
 
+def read_baseline_label():
+    env_file = root / "environment.txt"
+    if env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith("baseline_ref="):
+                return line.split("=", 1)[1].split(" ", 1)[0]
+    return "baseline"
+
+
+baseline_label = read_baseline_label()
 runs = [read(f"{side}{n}") for side in ("baseline", "candidate") for n in (1, 2)]
 if any(run.keys() != runs[0].keys() for run in runs):
     raise ValueError("unpaired measurements")
-if not os.getenv("FILTER") and len(runs[0]) != 45:
-    raise ValueError(f"incomplete paired suites: expected 45, got {len(runs[0])}")
+if not os.getenv("FILTER") and len(runs[0]) != 39:
+    raise ValueError(f"incomplete paired suites: expected 39, got {len(runs[0])}")
 
-print("## Paired performance audit (v0.2.0 → v0.2.1 / HEAD)\n")
+print(f"## Paired performance audit ({baseline_label} → HEAD)\n")
 print("Values are mean ns/op across two interleaved A-B-A-B runs. ± shows the larger individual "
       "BenchmarkDotNet 99.9% CI half-width. Negative deltas are faster.\n")
-print("| Case | v0.2.0 (R1 / R2) | v0.2.1 HEAD (R1 / R2) | Mean v0.2.0 → HEAD | Δ | B/op |")
+print(f"| Case | {baseline_label} (R1 / R2) | HEAD (R1 / R2) | Mean {baseline_label} → HEAD | Δ | B/op |")
 print("|---|---:|---:|---:|---:|---:|")
 failures = []
 for name in runs[0]:
@@ -68,7 +78,7 @@ for name in runs[0]:
           f"{(new / old - 1):+.1%} | {' → '.join(allocated)} |")
 
 if (root / "ecosystem" / "results").is_dir():
-    print("\n### Ecosystem comparison (.NET 10 libraries vs Limiter.Core v0.2.1)\n")
+    print("\n### Ecosystem comparison (.NET 10 libraries vs Limiter.Core HEAD)\n")
     print("| Case | Mean ns/op ± error | Allocated |")
     print("|---|---:|---:|")
     for name, (value, error, allocated) in read("ecosystem").items():
@@ -94,7 +104,7 @@ if (root / "ecosystem-churn.csv").is_file():
     print("```")
 
 if (root / "http").is_dir():
-    print("\n### HTTP (Kestrel, Limiter.Proxy v0.2.0 & v0.2.1, and Microsoft YARP 2.3.0)\n")
+    print(f"\n### HTTP (Kestrel, Limiter.Proxy {baseline_label} & HEAD, and Microsoft YARP 2.3.0)\n")
     print("| Mode | RPS | P50 ms | P95 ms | P99 ms |\n|---|---:|---:|---:|---:|")
     for path in sorted((root / "http").glob("*.json")):
         metrics = json.loads(path.read_text())["metrics"]

@@ -4,45 +4,95 @@ using Limiter.Core;
 namespace Limiter.Benchmarks;
 
 [MemoryDiagnoser]
-[SimpleJob(warmupCount: 3, iterationCount: 5, invocationCount: 32)]
+[SimpleJob(warmupCount: 3, iterationCount: 7, invocationCount: 16)]
 public class Zipf
 {
     private const int Size = 32768;
-    private readonly (RateLimiter Limiter, ClientKey Key)[] _trace = new (RateLimiter, ClientKey)[Size];
+    private const int DistinctKeys = 4096;
+    private readonly ClientKey[] _trace = new ClientKey[Size];
+    private SteppingClock _clock = null!;
+    private RateLimiter _limiter = null!;
+    private int _expectedDenied;
 
     [Params(0, 50, 100)]
     public int DeniedPercent { get; set; }
 
+    private sealed class SteppingClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void AdvanceMs(long ms) => _ticks += ms * TimeSpan.TicksPerMillisecond;
+    }
+
     [GlobalSetup]
     public void Setup()
     {
-        var fast = new RateLimiter(HotPath.Fast);
-        var slow = new RateLimiter(new() { Limit = 1, Period = TimeSpan.FromDays(1) });
-        var cumulative = new double[4096];
+        _clock = new SteppingClock();
+        var cumulative = new double[DistinctKeys];
         double sum = 0;
         for (int i = 0; i < cumulative.Length; i++)
             cumulative[i] = sum += 1.0 / (i + 1);
+
         var random = new Random(73);
-        int deniedCount = Size * DeniedPercent / 100;
+        var hits = new int[DistinctKeys];
         for (int i = 0; i < Size; i++)
         {
             int rank = Array.BinarySearch(cumulative, random.NextDouble() * sum);
-            var key = ClientKey.FromIPv4((uint)(rank < 0 ? ~rank : rank));
-            var limiter = i < deniedCount ? slow : fast;
-            limiter.TryAcquire(key);
-            _trace[i] = (limiter, key);
+            int id = rank < 0 ? ~rank : rank;
+            if (id >= DistinctKeys) id = DistinctKeys - 1;
+            hits[id]++;
+            _trace[i] = ClientKey.FromIPv4((uint)id);
         }
-        // Shuffle allow/deny positions so loop branch predictors cannot lock onto an i % 2 pattern.
-        random.Shuffle(_trace);
+
+        if (DeniedPercent == 0)
+        {
+            _limiter = new(new() { Limit = 65_535, Period = TimeSpan.FromMilliseconds(1), IdleTimeout = TimeSpan.FromMinutes(2) }, _clock);
+            _expectedDenied = 0;
+        }
+        else if (DeniedPercent == 100)
+        {
+            _limiter = new(new() { Limit = 1, Period = TimeSpan.FromDays(1), IdleTimeout = TimeSpan.FromDays(1) }, _clock);
+            _expectedDenied = Size;
+        }
+        else
+        {
+            // Calibrate one single-limiter per-key burst so natural Zipf hot-key bursts produce ~50% denials.
+            int bestLimit = 1;
+            int bestDiff = int.MaxValue;
+            int bestDenied = 0;
+            int target = Size / 2;
+            for (int candidate = 1; candidate <= 512; candidate++)
+            {
+                int denied = 0;
+                for (int k = 0; k < DistinctKeys; k++)
+                    if (hits[k] > candidate) denied += hits[k] - candidate;
+                int diff = Math.Abs(denied - target);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    bestLimit = candidate;
+                    bestDenied = denied;
+                }
+            }
+            _limiter = new(new() { Limit = bestLimit, Burst = bestLimit, Period = TimeSpan.FromMilliseconds(1), IdleTimeout = TimeSpan.FromMinutes(2) }, _clock);
+            _expectedDenied = bestDenied;
+        }
+
+        // Pre-warm all keys present in the Zipf trace so Steady-State decisions measure resident lookups.
+        for (int k = 0; k < DistinctKeys; k++)
+            if (hits[k] > 0) _limiter.TryAcquire(ClientKey.FromIPv4((uint)k));
     }
 
     [Benchmark(OperationsPerInvoke = Size)]
     public void Acquire()
     {
+        if (DeniedPercent != 100) _clock.AdvanceMs(1);
         int denied = 0;
-        foreach (var request in _trace)
-            if (!request.Limiter.TryAcquire(request.Key).IsAllowed) denied++;
-        if (denied != Size * DeniedPercent / 100) throw new InvalidOperationException("Unexpected Zipf mix.");
+        for (int i = 0; i < Size; i++)
+            if (!_limiter.TryAcquire(_trace[i]).IsAllowed) denied++;
+        if (denied != _expectedDenied)
+            throw new InvalidOperationException($"Unexpected Zipf mix: expected {_expectedDenied} denials, got {denied}.");
     }
 }
 
@@ -123,7 +173,7 @@ public class MidBurst
 }
 
 [MemoryDiagnoser]
-[SimpleJob(warmupCount: 2, iterationCount: 5, invocationCount: 1)]
+[SimpleJob(warmupCount: 3, iterationCount: 10, invocationCount: 1)]
 public class ReturningClients
 {
     private const int Clients = 8192;

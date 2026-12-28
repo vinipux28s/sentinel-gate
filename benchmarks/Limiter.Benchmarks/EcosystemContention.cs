@@ -351,9 +351,9 @@ public class EcosystemBreaker
 [SimpleJob(warmupCount: 3, iterationCount: 7, invocationCount: 2)]
 public class BreakerContention
 {
-    private const int BatchSize = 65_536;
+    private const int BatchSize = 262_144;
 
-    [Params(1, 4, 16)]
+    [Params(1, 4, 8)]
     public int Threads { get; set; }
 
     private BreakerWorkerBatch _limiterClosed = null!;
