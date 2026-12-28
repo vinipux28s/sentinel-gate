@@ -278,6 +278,38 @@ public sealed class ProxyTests
     }
 
     [Fact]
+    public void BackwardClockSkewDoesNotPinStaleSnapshotCache()
+    {
+        var clock = new SkewableClock(initial: 10 * TimeSpan.TicksPerSecond);
+        var breaker = new CountingBreaker();
+        var gate = new TrafficGate(
+            new RateLimiter(new() { Limit = 100 }, clock),
+            breaker,
+            100,
+            failOpen: true,
+            NullLogger.Instance,
+            clock,
+            TimeSpan.FromMilliseconds(250));
+
+        // Cache a snapshot at t = +10s.
+        clock.Set(20 * TimeSpan.TicksPerSecond);
+        Assert.Equal(0, gate.Snapshot().Allowed);
+        Assert.Equal(1, breaker.StateReads);
+
+        // Move clock backward to t = +1s; stale snapshot must refresh instead of staying pinned for 9.25s.
+        _ = gate.Enter(ClientKey.FromIPv4(1));
+        clock.Set(11 * TimeSpan.TicksPerSecond);
+        Telemetry refreshed = gate.Snapshot();
+        Assert.Equal(2, breaker.StateReads);
+        Assert.Equal(1, refreshed.Allowed);
+
+        // Within 249 ms of the post-skew baseline, cache still coalesces cleanly.
+        clock.Set(11 * TimeSpan.TicksPerSecond + 249 * TimeSpan.TicksPerMillisecond);
+        Assert.Equal(1, gate.Snapshot().Allowed);
+        Assert.Equal(2, breaker.StateReads);
+    }
+
+    [Fact]
     public async Task ConcurrentMetricsScrapesCoalesceToSingleScanWithinTtlAndRefreshAfterExpiry()
     {
         var clock = new ManualClock();
@@ -430,5 +462,13 @@ public sealed class ProxyTests
 
         public void Complete(CircuitPermit permit, bool failed, TimeSpan timeToFirstByte) { }
         public void Abandon(CircuitPermit permit) { }
+    }
+
+    private sealed class SkewableClock(long initial) : TimeProvider
+    {
+        private long _ticks = initial;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Volatile.Read(ref _ticks);
+        public void Set(long ticks) => Volatile.Write(ref _ticks, ticks);
     }
 }

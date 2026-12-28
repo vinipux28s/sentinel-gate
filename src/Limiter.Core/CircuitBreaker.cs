@@ -160,27 +160,20 @@ public sealed class CircuitBreaker : ICircuitBreaker
                 case CircuitState.Open:
                     if ((ulong)_clock.Ticks < (word & PayloadMask) * TimeSpan.TicksPerMillisecond)
                         return false;
-                    if (TryEnterRecovery(out permit, out bool retryFromOpen))
-                        return true;
-                    if (!retryFromOpen) return false;
-                    continue;
+                    return TryEnterRecovery(out permit);
                 default:
                     ulong free = _probes & ~word;
                     if (free == 0)
                     {
                         if (_probeTimeoutTicks == 0) return false;
                         long earliest = Volatile.Read(ref _earliestProbeDeadline);
-                        if (earliest == long.MaxValue)
+                        if (earliest == long.MaxValue || _clock.Ticks < earliest)
                         {
                             if (Volatile.Read(ref _word) != word) continue;
                             return false;
                         }
-                        if (_clock.Ticks < earliest) return false;
                     }
-                    if (TryEnterRecovery(out permit, out bool retryFromHalfOpen))
-                        return true;
-                    if (!retryFromHalfOpen) return false;
-                    continue;
+                    return TryEnterRecovery(out permit);
             }
         }
     }
@@ -215,10 +208,9 @@ public sealed class CircuitBreaker : ICircuitBreaker
         }
     }
 
-    private bool TryEnterRecovery(out CircuitPermit permit, out bool retry)
+    private bool TryEnterRecovery(out CircuitPermit permit)
     {
         permit = default;
-        retry = false;
         lock (_recovery)
         {
             ulong generation = SynchronizeGeneration(out ulong word);
@@ -245,13 +237,9 @@ public sealed class CircuitBreaker : ICircuitBreaker
                 // Publish the tighter deadline before exposing HalfOpen so lock-free readers cannot miss expiry.
                 Volatile.Write(ref _earliestProbeDeadline, deadline);
                 ulong next = HalfOpen | epoch | 1UL;
-                if (Interlocked.CompareExchange(ref _word, next, word) == word)
-                {
-                    permit = new(generation, 1UL | (lease << PlaneWidth));
-                    return true;
-                }
-                retry = true;
-                return false;
+                Interlocked.Exchange(ref _word, next);
+                permit = new(generation, 1UL | (lease << PlaneWidth));
+                return true;
             }
 
             ulong free = _probes & ~word;
@@ -265,13 +253,9 @@ public sealed class CircuitBreaker : ICircuitBreaker
                 _probeLeases[slot] = lease;
                 ulong next = word | probeBit;
                 UpdateEarliestDeadline(next);
-                if (Interlocked.CompareExchange(ref _word, next, word) == word)
-                {
-                    permit = new(generation, probeBit | (lease << PlaneWidth));
-                    return true;
-                }
-                retry = true;
-                return false;
+                Interlocked.Exchange(ref _word, next);
+                permit = new(generation, probeBit | (lease << PlaneWidth));
+                return true;
             }
 
             if (_probeTimeoutTicks == 0) return false;

@@ -109,8 +109,8 @@ if (root / "http").is_dir():
     for path in sorted((root / "http").glob("*.json")):
         metrics = json.loads(path.read_text())["metrics"]
         latency = metrics["latency_ms"]
-        print(f"| {path.stem} | {metrics['requests_per_sec']:.0f} | {latency['p50']} | "
-              f"{latency['p95']} | {latency['p99']} |")
+        print(f"| {path.stem} | {metrics['requests_per_sec']:.0f} | {latency['p50']:.3f} | "
+              f"{latency['p95']:.3f} | {latency['p99']:.3f} |")
 
 if failures:
     sys.exit(f"Allocation regressions: {failures}")

@@ -4,13 +4,15 @@ cd "$(dirname "$0")/../.."
 out=${1:-artifacts/http}
 base_dir=${BASELINE_DIR:-}
 base_label=${BASELINE_LABEL:-baseline}
+base_label=${base_label//[^A-Za-z0-9._-]/-}
 dotnet_bin=${DOTNET:-dotnet}
 mkdir -p "$out"
 tmp=$(mktemp -d)
 proxy=
 server=
+multiip_pids=()
 cleanup() {
-    for pid in "$proxy" "$server"; do
+    for pid in "${multiip_pids[@]}" "$proxy" "$server"; do
         if [[ $pid ]] && kill -0 "$pid" 2>/dev/null; then
             kill "$pid"
             wait "$pid" 2>/dev/null || true
@@ -77,16 +79,18 @@ measure_multiip() {
     for test in fixed saturation; do
         local rate=()
         if [[ $test == fixed ]]; then rate=(-q "$per_qps" --latency-correction); fi
-        local pids=() files=()
+        local files=()
+        multiip_pids=()
         for ((i = 1; i <= clients; i++)); do
             local part="$tmp/$mode-$test-$i.json"
             files+=("$part")
             "${load[@]}" "$tmp/oha" --no-tui --output-format json --worker-threads 1 \
                 -c "$per_conn" -w -z "${DURATION:-6s}" "${rate[@]}" \
                 -H "X-Forwarded-For: 198.51.100.$i" "$url" >"$part" &
-            pids+=("$!")
+            multiip_pids+=("$!")
         done
-        for pid in "${pids[@]}"; do wait "$pid"; done
+        for pid in "${multiip_pids[@]}"; do wait "$pid"; done
+        multiip_pids=()
         for part in "${files[@]}"; do
             jq -e --arg code "$status" '(.errorDistribution == {}) and (.statusCodeDistribution | keys == [$code]) and (.metrics.latency_ms.p99 != null)' "$part" >/dev/null
         done
@@ -96,7 +100,7 @@ measure_multiip() {
             metrics: {
               requests_per_sec: (map(.metrics.requests_per_sec) | add),
               latency_ms: {
-                p50: ((map(.metrics.latency_ms.p50) | add) / length),
+                p50: ((((map(.metrics.latency_ms.p50) | add) / length) * 1000 | round) / 1000),
                 p95: (map(.metrics.latency_ms.p95) | max),
                 p99: (map(.metrics.latency_ms.p99) | max)
               }

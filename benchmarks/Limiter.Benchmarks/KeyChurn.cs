@@ -44,7 +44,7 @@ public class KeyChurn
     [Benchmark]
     public int MillionUniqueIpsWithExpiry()
     {
-        // Advance 1 ms every 1,000 inserts (1,000 ms per pass = 10x IdleTimeout) so
+        // Advance 1 ms every 1,024 inserts (~976 ms per pass, ~9.8x IdleTimeout) so
         // _earliestExpiry scans actively reclaim idle slots at default 65,536 capacity.
         for (int i = 0; i < 1_000_000; i++)
         {

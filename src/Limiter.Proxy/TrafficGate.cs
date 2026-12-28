@@ -139,20 +139,20 @@ public sealed class TrafficGate
         if (_snapshotTtlTicks <= 0)
             return ComputeSnapshot();
 
-        long now = MonotonicTicks();
         CachedSnapshot? cached = Volatile.Read(ref _cachedSnapshot);
-        if (cached is not null && now - cached.TimestampTicks < _snapshotTtlTicks)
+        long now = MonotonicTicks();
+        if (cached is not null && now >= cached.TimestampTicks && now - cached.TimestampTicks < _snapshotTtlTicks)
             return cached.Telemetry;
 
         lock (_snapshotLock)
         {
             now = MonotonicTicks();
             cached = _cachedSnapshot;
-            if (cached is not null && now - cached.TimestampTicks < _snapshotTtlTicks)
+            if (cached is not null && now >= cached.TimestampTicks && now - cached.TimestampTicks < _snapshotTtlTicks)
                 return cached.Telemetry;
 
             Telemetry telemetry = ComputeSnapshot();
-            long completedAt = Math.Max(now, MonotonicTicks());
+            long completedAt = MonotonicTicks();
             Volatile.Write(ref _cachedSnapshot, new CachedSnapshot(telemetry, completedAt));
             return telemetry;
         }

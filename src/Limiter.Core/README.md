@@ -32,6 +32,7 @@ else if (breaker.TryEnter(out var permit))
     catch (OperationCanceledException)
     {
         breaker.Abandon(permit);
+        completed = true;
         throw;
     }
     finally
