@@ -52,7 +52,7 @@ public sealed class HardeningTests
         clock.Set(huge);
         Assert.True(breaker.TryEnter(out var second));
         breaker.Complete(second, failed: true, TimeSpan.Zero);
-        Assert.Equal(CircuitState.Open, breaker.State);
+        Assert.Equal(CircuitState.HalfOpen, breaker.State);
         Assert.True(breaker.TryEnter(out var cappedProbe));
         Assert.Equal(CircuitState.HalfOpen, breaker.State);
         breaker.Complete(cappedProbe, failed: false, TimeSpan.Zero);

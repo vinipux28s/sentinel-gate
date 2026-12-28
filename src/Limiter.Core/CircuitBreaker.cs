@@ -30,6 +30,11 @@ public sealed record CircuitOptions
     public TimeSpan OpenDuration { get; init; } = TimeSpan.FromSeconds(5);
     /// <summary>Successful, fast probes required to close the circuit, from 1 through 20.</summary>
     public int ProbeCount { get; init; } = 1;
+    /// <summary>
+    /// Maximum duration a half-open probe reservation stays active before expiring, from one millisecond
+    /// through one day, or <see cref="Timeout.InfiniteTimeSpan"/> to disable expiration. Defaults to 30 seconds.
+    /// </summary>
+    public TimeSpan ProbeTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     internal void Validate()
     {
@@ -41,6 +46,9 @@ public sealed record CircuitOptions
         if (OpenDuration < TimeSpan.FromMilliseconds(1) || OpenDuration > TimeSpan.FromDays(1))
             throw new ArgumentOutOfRangeException(nameof(OpenDuration));
         if (ProbeCount is < 1 or > 20) throw new ArgumentOutOfRangeException(nameof(ProbeCount));
+        if (ProbeTimeout != Timeout.InfiniteTimeSpan &&
+            (ProbeTimeout < TimeSpan.FromMilliseconds(1) || ProbeTimeout > TimeSpan.FromDays(1)))
+            throw new ArgumentOutOfRangeException(nameof(ProbeTimeout));
     }
 }
 
@@ -56,7 +64,7 @@ public readonly struct CircuitPermit
 /// <summary>Gates calls to a shared resource based on recent failures and latency.</summary>
 public interface ICircuitBreaker
 {
-    /// <summary>Current phase. An expired open circuit enters recovery on the next admission attempt.</summary>
+    /// <summary>Current effective phase. Reports <see cref="CircuitState.HalfOpen"/> once an open circuit's recovery delay has elapsed.</summary>
     CircuitState State { get; }
     /// <summary>Returns true and issues a permit if a call may proceed. Complete or abandon each issued permit once.</summary>
     bool TryEnter(out CircuitPermit permit);
@@ -78,6 +86,7 @@ public sealed class CircuitBreaker : ICircuitBreaker
     private const int EpochShift = 46;
     private const int PlaneWidth = 20;
     private const ulong PlaneMask = (1UL << PlaneWidth) - 1;
+    private const ulong LeaseMask = (1UL << (64 - PlaneWidth)) - 1;
     private const ulong PayloadMask = (1UL << EpochShift) - 1;
     private const ulong EpochMask = 0xffffUL << EpochShift;
     private const ulong Open = (ulong)CircuitState.Open << ModeShift;
@@ -86,6 +95,12 @@ public sealed class CircuitBreaker : ICircuitBreaker
     private readonly CircuitOptions _options;
     private readonly MonotonicClock _clock;
     private readonly ulong _probes;
+    private readonly long _probeTimeoutTicks;
+    private readonly Lock _recovery = new();
+    private readonly long[] _probeDeadlines;
+    private readonly ulong[] _probeLeases;
+    private ulong _nextLease;
+    private long _earliestProbeDeadline = long.MaxValue;
     private ulong _word;
     // The packed epoch is a tag, not a permit identity. A full generation distinguishes
     // old requests from the new group when the tag rolls over after 65,536 trips.
@@ -99,10 +114,25 @@ public sealed class CircuitBreaker : ICircuitBreaker
         _options = options;
         _clock = new(timeProvider ?? TimeProvider.System);
         _probes = (1UL << options.ProbeCount) - 1;
+        _probeTimeoutTicks = options.ProbeTimeout == Timeout.InfiniteTimeSpan ? 0 : options.ProbeTimeout.Ticks;
+        _probeDeadlines = new long[options.ProbeCount];
+        Array.Fill(_probeDeadlines, long.MaxValue);
+        _probeLeases = new ulong[options.ProbeCount];
     }
 
     /// <inheritdoc/>
-    public CircuitState State => Mode(Volatile.Read(ref _word));
+    public CircuitState State
+    {
+        get
+        {
+            ulong word = Volatile.Read(ref _word);
+            CircuitState state = Mode(word);
+            if (state == CircuitState.Open &&
+                (ulong)_clock.Ticks >= (word & PayloadMask) * TimeSpan.TicksPerMillisecond)
+                return CircuitState.HalfOpen;
+            return state;
+        }
+    }
 
     /// <inheritdoc/>
     public bool TryEnter(out CircuitPermit permit)
@@ -122,7 +152,6 @@ public sealed class CircuitBreaker : ICircuitBreaker
                 continue;
             }
 
-            ulong probe, next;
             switch (Mode(word))
             {
                 case CircuitState.Closed:
@@ -131,70 +160,261 @@ public sealed class CircuitBreaker : ICircuitBreaker
                 case CircuitState.Open:
                     if ((ulong)_clock.Ticks < (word & PayloadMask) * TimeSpan.TicksPerMillisecond)
                         return false;
-                    probe = 1;
-                    next = HalfOpen | epoch | probe;
-                    break;
+                    if (TryEnterRecovery(out permit, out bool retryFromOpen))
+                        return true;
+                    if (!retryFromOpen) return false;
+                    continue;
                 default:
                     ulong free = _probes & ~word;
-                    if (free == 0) return false;
-                    probe = free & unchecked(0UL - free);
-                    next = word | probe;
-                    break;
-            }
-            if (Volatile.Read(ref _generation) != generation) continue;
-            if (Interlocked.CompareExchange(ref _word, next, word) == word)
-            {
-                permit = new(generation, probe);
-                return true;
+                    if (free == 0)
+                    {
+                        if (_probeTimeoutTicks == 0) return false;
+                        long earliest = Volatile.Read(ref _earliestProbeDeadline);
+                        if (earliest == long.MaxValue)
+                        {
+                            if (Volatile.Read(ref _word) != word) continue;
+                            return false;
+                        }
+                        if (_clock.Ticks < earliest) return false;
+                    }
+                    if (TryEnterRecovery(out permit, out bool retryFromHalfOpen))
+                        return true;
+                    if (!retryFromHalfOpen) return false;
+                    continue;
             }
         }
     }
 
     /// <inheritdoc/>
-    public void Complete(CircuitPermit permit, bool failed, TimeSpan timeToFirstByte) =>
-        Record(permit, failed, timeToFirstByte >= _options.SlowThreshold, false);
+    public void Complete(CircuitPermit permit, bool failed, TimeSpan timeToFirstByte)
+    {
+        if (!permit.Granted) return;
+        bool slow = timeToFirstByte >= _options.SlowThreshold;
+        if (permit.Probe == 0) RecordClosed(permit, failed, slow);
+        else RecordRecovery(permit, failed, slow, abandoned: false);
+    }
 
     // Client cancellation is not upstream failure. Return its probation slot, if any.
     /// <inheritdoc/>
     public void Abandon(CircuitPermit permit)
     {
-        if (permit.Probe != 0) Record(permit, false, false, true);
+        if (permit.Granted && permit.Probe != 0)
+            RecordRecovery(permit, failed: false, slow: false, abandoned: true);
     }
 
-    private void Record(CircuitPermit permit, bool failed, bool slow, bool abandoned)
+    private ulong SynchronizeGeneration(out ulong word)
     {
-        if (!permit.Granted) return;
+        while (true)
+        {
+            ulong generation = Volatile.Read(ref _generation);
+            word = Volatile.Read(ref _word);
+            ulong epoch = word & EpochMask;
+            if (Tag(generation) == epoch) return generation;
+            if (Mode(word) == CircuitState.Open && Tag(generation + 1) == epoch)
+                Interlocked.CompareExchange(ref _generation, generation + 1, generation);
+        }
+    }
+
+    private bool TryEnterRecovery(out CircuitPermit permit, out bool retry)
+    {
+        permit = default;
+        retry = false;
+        lock (_recovery)
+        {
+            ulong generation = SynchronizeGeneration(out ulong word);
+            ulong epoch = word & EpochMask;
+            CircuitState mode = Mode(word);
+            if (mode == CircuitState.Closed)
+            {
+                permit = new(generation, 0);
+                return true;
+            }
+
+            long now = _clock.Ticks;
+            if (mode == CircuitState.Open)
+            {
+                if ((ulong)now < (word & PayloadMask) * TimeSpan.TicksPerMillisecond)
+                    return false;
+
+                Array.Fill(_probeDeadlines, long.MaxValue);
+                Array.Clear(_probeLeases);
+                ulong lease = NextLease();
+                long deadline = ProbeDeadline(now);
+                _probeDeadlines[0] = deadline;
+                _probeLeases[0] = lease;
+                // Publish the tighter deadline before exposing HalfOpen so lock-free readers cannot miss expiry.
+                Volatile.Write(ref _earliestProbeDeadline, deadline);
+                ulong next = HalfOpen | epoch | 1UL;
+                if (Interlocked.CompareExchange(ref _word, next, word) == word)
+                {
+                    permit = new(generation, 1UL | (lease << PlaneWidth));
+                    return true;
+                }
+                retry = true;
+                return false;
+            }
+
+            ulong free = _probes & ~word;
+            if (free != 0)
+            {
+                ulong probeBit = free & unchecked(0UL - free);
+                int slot = BitOperations.TrailingZeroCount(probeBit);
+                ulong lease = NextLease();
+                long deadline = ProbeDeadline(now);
+                _probeDeadlines[slot] = deadline;
+                _probeLeases[slot] = lease;
+                ulong next = word | probeBit;
+                UpdateEarliestDeadline(next);
+                if (Interlocked.CompareExchange(ref _word, next, word) == word)
+                {
+                    permit = new(generation, probeBit | (lease << PlaneWidth));
+                    return true;
+                }
+                retry = true;
+                return false;
+            }
+
+            if (_probeTimeoutTicks == 0) return false;
+
+            ulong pending = (word & _probes) & ~((word >> PlaneWidth) & _probes);
+            while (pending != 0)
+            {
+                ulong probeBit = pending & unchecked(0UL - pending);
+                pending ^= probeBit;
+                int slot = BitOperations.TrailingZeroCount(probeBit);
+                long slotDeadline = _probeDeadlines[slot];
+                if (slotDeadline != long.MaxValue && now >= slotDeadline)
+                {
+                    ulong lease = NextLease();
+                    long deadline = ProbeDeadline(now);
+                    _probeDeadlines[slot] = deadline;
+                    _probeLeases[slot] = lease;
+                    UpdateEarliestDeadline(word);
+                    permit = new(generation, probeBit | (lease << PlaneWidth));
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private void RecordClosed(CircuitPermit permit, bool failed, bool slow)
+    {
         ulong word = Volatile.Read(ref _word);
         while (true)
         {
             if ((word & EpochMask) != Tag(permit.Generation) ||
-                Volatile.Read(ref _generation) != permit.Generation) return;
-            ulong next;
-            if (permit.Probe == 0)
-            {
-                if (Mode(word) != CircuitState.Closed) return;
-                next = Append(word, failed, slow);
-            }
-            else
-            {
-                if (Mode(word) != CircuitState.HalfOpen || (word & permit.Probe) == 0) return;
-                ulong success = permit.Probe << PlaneWidth;
-                if ((word & success) != 0) return;
-                if (abandoned) next = word & ~permit.Probe;
-                else if (failed || slow) next = Trip(word);
-                else
-                {
-                    next = word | success;
-                    if (((next >> PlaneWidth) & _probes) == _probes)
-                        next = word & EpochMask; // closed, with an empty ring
-                }
-            }
+                Volatile.Read(ref _generation) != permit.Generation ||
+                Mode(word) != CircuitState.Closed) return;
+            ulong next = Append(word, failed, slow);
             // Trip reads the provider, which may have yielded while the circuit cycled.
             if (Mode(next) == CircuitState.Open && Volatile.Read(ref _generation) != permit.Generation) return;
             ulong observed = Interlocked.CompareExchange(ref _word, next, word);
             if (observed == word) return;
             word = observed;
         }
+    }
+
+    private void RecordRecovery(CircuitPermit permit, bool failed, bool slow, bool abandoned)
+    {
+        lock (_recovery)
+        {
+            ulong generation = SynchronizeGeneration(out ulong word);
+            if (generation != permit.Generation || Mode(word) != CircuitState.HalfOpen) return;
+
+            ulong probeBit = permit.Probe & PlaneMask;
+            ulong lease = permit.Probe >> PlaneWidth;
+            if (probeBit == 0 || (word & probeBit) == 0) return;
+
+            ulong successBit = probeBit << PlaneWidth;
+            if ((word & successBit) != 0) return;
+
+            int slot = BitOperations.TrailingZeroCount(probeBit);
+            if (slot >= _probeLeases.Length || _probeLeases[slot] != lease) return;
+
+            long now = 0;
+            if (!abandoned && (_probeTimeoutTicks != 0 || failed || slow))
+                now = _clock.Ticks;
+
+            if (!abandoned && _probeTimeoutTicks != 0)
+            {
+                long slotDeadline = _probeDeadlines[slot];
+                if (slotDeadline != long.MaxValue && now >= slotDeadline)
+                {
+                    _probeDeadlines[slot] = long.MaxValue;
+                    _probeLeases[slot] = 0;
+                    ulong released = word & ~probeBit;
+                    Interlocked.CompareExchange(ref _word, released, word);
+                    UpdateEarliestDeadline(released);
+                    return;
+                }
+            }
+
+            if (abandoned)
+            {
+                _probeDeadlines[slot] = long.MaxValue;
+                _probeLeases[slot] = 0;
+                ulong released = word & ~probeBit;
+                Interlocked.CompareExchange(ref _word, released, word);
+                UpdateEarliestDeadline(released);
+                return;
+            }
+
+            if (failed || slow)
+            {
+                ulong reopened = Trip(word, now);
+                Interlocked.CompareExchange(ref _word, reopened, word);
+                Array.Fill(_probeDeadlines, long.MaxValue);
+                Array.Clear(_probeLeases);
+                Volatile.Write(ref _earliestProbeDeadline, long.MaxValue);
+                return;
+            }
+
+            _probeDeadlines[slot] = long.MaxValue;
+            _probeLeases[slot] = 0;
+            ulong next = word | successBit;
+            if (((next >> PlaneWidth) & _probes) == _probes)
+            {
+                ulong closed = word & EpochMask;
+                Interlocked.CompareExchange(ref _word, closed, word);
+                Array.Fill(_probeDeadlines, long.MaxValue);
+                Array.Clear(_probeLeases);
+                Volatile.Write(ref _earliestProbeDeadline, long.MaxValue);
+            }
+            else
+            {
+                Interlocked.CompareExchange(ref _word, next, word);
+                UpdateEarliestDeadline(next);
+            }
+        }
+    }
+
+    private ulong NextLease()
+    {
+        ulong lease = (_nextLease + 1) & LeaseMask;
+        if (lease == 0) lease = 1;
+        _nextLease = lease;
+        return lease;
+    }
+
+    private long ProbeDeadline(long now) =>
+        _probeTimeoutTicks == 0 || now >= long.MaxValue - _probeTimeoutTicks
+            ? long.MaxValue
+            : now + _probeTimeoutTicks;
+
+    private void UpdateEarliestDeadline(ulong halfOpenWord)
+    {
+        ulong pending = (halfOpenWord & _probes) & ~((halfOpenWord >> PlaneWidth) & _probes);
+        long earliest = long.MaxValue;
+        while (pending != 0)
+        {
+            ulong bit = pending & unchecked(0UL - pending);
+            pending ^= bit;
+            int slot = BitOperations.TrailingZeroCount(bit);
+            long deadline = _probeDeadlines[slot];
+            if (deadline < earliest) earliest = deadline;
+        }
+        Volatile.Write(ref _earliestProbeDeadline, earliest);
     }
 
     private ulong Append(ulong word, bool failed, bool slow)
@@ -211,15 +431,15 @@ public sealed class CircuitBreaker : ICircuitBreaker
         if (count >= _options.MinimumCalls &&
             (100 * BitOperations.PopCount(errors) >= count * _options.ErrorPercent ||
              100 * BitOperations.PopCount(slows) >= count * _options.SlowPercent))
-            return Trip(word);
+            return Trip(word, _clock.Ticks);
 
         return (word & EpochMask) | ((ulong)nextCursor << (2 * PlaneWidth)) | (slows << PlaneWidth) | errors;
     }
 
-    private ulong Trip(ulong word)
+    private ulong Trip(ulong word, long now)
     {
         ulong epoch = ((word & EpochMask) + (1UL << EpochShift)) & EpochMask;
-        ulong deadline = (ulong)_clock.Ticks + (ulong)_options.OpenDuration.Ticks;
+        ulong deadline = (ulong)now + (ulong)_options.OpenDuration.Ticks;
         ulong deadlineMs = Math.Min(PayloadMask,
             (deadline + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
         return Open | epoch | deadlineMs;

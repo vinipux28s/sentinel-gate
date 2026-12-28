@@ -18,15 +18,35 @@ var limiter = new RateLimiter(new RateLimitOptions { Limit = 10, Period = TimeSp
 var breaker = new CircuitBreaker(new CircuitOptions());
 var decision = limiter.TryAcquire(ClientKey.FromAddress(System.Net.IPAddress.Loopback));
 if (!decision.IsAllowed)
+{
     Console.WriteLine($"Retry in {decision.RetryAfterMs} ms");
+}
 else if (breaker.TryEnter(out var permit))
-    breaker.Complete(permit, failed: false, timeToFirstByte: TimeSpan.FromMilliseconds(20));
+{
+    bool completed = false;
+    try
+    {
+        breaker.Complete(permit, failed: false, timeToFirstByte: TimeSpan.FromMilliseconds(20));
+        completed = true;
+    }
+    catch (OperationCanceledException)
+    {
+        breaker.Abandon(permit);
+        throw;
+    }
+    finally
+    {
+        if (!completed) breaker.Abandon(permit);
+    }
+}
 else
+{
     Console.WriteLine("Circuit unavailable");
+}
 ```
 
 Complete each granted permit once with the actual outcome and first-byte latency.
-For client cancellation, call `breaker.Abandon(permit)` instead.
+For client cancellation or exceptions before upstream completion, call `breaker.Abandon(permit)` in a `catch` or `finally` block so half-open recovery probes return immediately; leaked probe reservations also expire automatically after `CircuitOptions.ProbeTimeout` (30 seconds by default).
 
 ## Production deployment
 

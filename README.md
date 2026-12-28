@@ -78,7 +78,7 @@ Time comes from `TimeProvider.GetTimestamp()` and `GetElapsedTime()`. GCRA and t
 
 **Memory and concurrency.** Each shard has a fixed array of 64-byte slots and preallocated bucket heads. Existing keys use lock-free pinning and CAS, including under contention. A shard-local writer lock serializes cold inserts, expiration and replacement. A writer must reserve an unpinned slot before reuse. An expiry scan runs when the oldest possible deadline has passed. Otherwise a clock hand gives recently hit entries a second chance. The default 64 × 1,024 table holds 65,536 identities. A crowded shard can evict a live key even if other shards have space. An evicted or expired key starts fresh, so size the table for the working set and allow enough idle time for normal refill.
 
-**Circuit breaker.** A single 64-bit CAS word holds the phase, a generation tag and the phase-specific data. Each permit also carries the full 64-bit generation so old responses stay isolated after the tag wraps. In Closed, two bitmaps form a ring of up to 20 outcomes. The breaker opens when either the error percentage or slow-call percentage reaches its threshold after the minimum volume. After the cooldown, one CAS changes Open to HalfOpen and reserves the first probe. All configured probes must succeed quickly to close. A failed or slow probe reopens the circuit. A canceled probe returns its slot. Late completions from a prior generation are ignored. When using the breaker directly, complete or abandon each granted permit exactly once.
+**Circuit breaker.** A single 64-bit CAS word holds the phase, a generation tag and the phase-specific data. Each permit also carries the full 64-bit generation so old responses stay isolated after the tag wraps. In Closed, two bitmaps form a ring of up to 20 outcomes. The breaker opens when either the error percentage or slow-call percentage reaches its threshold after the minimum volume. Once the cooldown elapses, `State` reports `HalfOpen` without mutating the breaker and the next `TryEnter` reserves the first probe. All configured probes must succeed quickly to close. A failed or slow probe reopens the circuit. A canceled probe returns its slot, and an uncompleted probe reservation expires after `ProbeTimeout` (30 seconds by default) so a leaked permit cannot wedge recovery. Late completions or abandons from a prior generation or expired lease are ignored. When using the breaker directly, complete or abandon each granted permit once inside a `try`/`catch`/`finally` block.
 
 ## Benchmarks
 
@@ -415,6 +415,7 @@ Settings bind once from the `Proxy` configuration section. Use environment varia
 | `Circuit__ErrorPercent` / `Circuit__SlowPercent` | 50 / 50 | Independent trip thresholds, each 1–100 |
 | `Circuit__SlowThreshold` | 1 s | Slow first-byte boundary |
 | `Circuit__OpenDuration` / `Circuit__ProbeCount` | 5 s / 1 | Cooldown and recovery group size, from 1 to 20 probes |
+| `Circuit__ProbeTimeout` | 30 s | Half-open probe lease timeout (1 ms–1 day, or `-00:00:00.001` to disable) |
 
 ### Wire behavior
 
